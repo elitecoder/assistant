@@ -1705,6 +1705,87 @@ def render_workspaces_tab():
     return f'{backoff_html}<div class="ws-list">{"".join(html_rows)}</div>', len(rows)
 
 
+# Pro mode's "Why?" on a task card. The panel is a `details` so the page's own refresh already leaves it open (it skips
+# the swap while one is open, and reopens the ones that were open after a swap); the button opens and closes it.
+WHY_PANEL = ('<details class="todo-why" data-id="{id}" data-context-key="why-{id}"><summary>Why?</summary>'
+             '<div class="why-body" role="region" aria-label="What Assistant did with this task"></div></details>')
+WHY_CSS = """
+.row.todo-row .todo-why { margin-top: 8px; }
+.row.todo-row .todo-why:not([open]) { display: none; }
+.row.todo-row .todo-why > summary { display: none; }
+.todo-why .why-body { padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font: 13px/1.5 var(--sans); color: var(--text-2); }
+.todo-why .why-body p { margin: 0 0 6px; }
+.todo-why .why-steps { margin: 0 0 6px; padding: 0; list-style: none; }
+.todo-why .why-steps li { display: flex; gap: 10px; padding: 2px 0; }
+.todo-why .why-steps time { flex: none; width: 9.5em; font: 11px/18px var(--mono); color: var(--muted); }
+.todo-why .why-foot { font: 11px/16px var(--mono); color: var(--muted); }
+@media (max-width: 620px) { .todo-why .why-steps li { flex-direction: column; gap: 0; } .todo-why .why-steps time { width: auto; } }
+"""
+WHY_JS = r"""
+// "Why?" on a task card (Pro mode). The answer is kept by task id, so a page swap that reopens the panel shows it at
+// once and then asks again.
+const whyStates = {};
+function whyTime(sec) {
+  const d = new Date(sec * 1000);
+  const t = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  return (d.toDateString() === new Date().toDateString() ? 'Today'
+    : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ',') + ' ' + t;
+}
+function whyFill(body, state) {
+  body.textContent = '';
+  const add = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.textContent = text;
+    body.append(el);
+    return el;
+  };
+  if (!state) { add('p', 'Loading'); return; }
+  if (state.failed) { add('p', 'Assistant couldn\u2019t load this. Close it and try again.'); return; }
+  if (state.message) add('p', state.message);
+  if (state.steps.length) {
+    const list = add('ol', '', 'why-steps');
+    state.steps.forEach(step => {
+      const item = document.createElement('li'), time = document.createElement('time');
+      time.dateTime = new Date(step.at * 1000).toISOString();
+      time.textContent = whyTime(step.at);
+      item.append(time, step.text + (step.count > 1 ? ' Last time: ' + whyTime(step.last) + '.' : ''));
+      list.append(item);
+    });
+  }
+  if (state.left_out) add('p', state.left_out);
+  if (state.note) add('p', state.note);
+  add('p', state.footer, 'why-foot');
+}
+async function whyLoad(id) {
+  const panel = () => document.querySelector(`.todo-why[data-id="${CSS.escape(id)}"]`);
+  whyFill(panel().querySelector('.why-body'), whyStates[id]);
+  try {
+    const response = await assistantPost(serverUrl('/why/' + encodeURIComponent(id)), {});
+    if (!response.ok) throw new Error('refused');
+    whyStates[id] = await response.json();
+  } catch (error) {
+    whyStates[id] = whyStates[id] || {failed: true};
+  }
+  const live = panel();  // the page may have been swapped while this was away
+  if (live && live.open) whyFill(live.querySelector('.why-body'), whyStates[id]);
+}
+document.addEventListener('toggle', event => {
+  const panel = event.target;
+  if (!panel.matches('details.todo-why')) return;
+  document.querySelector(`.td-why[data-id="${CSS.escape(panel.dataset.id)}"]`)
+    .setAttribute('aria-expanded', String(panel.open));
+  if (panel.open) whyLoad(panel.dataset.id);
+}, true);
+document.addEventListener('click', event => {
+  const button = event.target.closest('.td-why');
+  if (!button) return;
+  const panel = document.querySelector(`.todo-why[data-id="${CSS.escape(button.dataset.id)}"]`);
+  panel.open = !panel.open;
+});
+"""
+
+
 def render_todos_tab(world):
     # Read TODO state DIRECTLY from assistant-todo.json, not through the
     # world.json snapshot. world-scanner refreshes world.json every 30s, so
@@ -1784,6 +1865,10 @@ def render_todos_tab(world):
                 t_active = " active" if ad_state == "true" else ""
                 f_active = " active" if ad_state == "false" else ""
                 n_active = " active" if ad_state == "null" else ""
+                # Pro mode: what Assistant did with the task, in plain sentences (the script and styles that run it
+                # are added to the page in Pro mode only, so the default page is the same as it always was).
+                why_button = (f'  <button class="tool-btn td-why" data-id="{e(td_id)}" aria-expanded="false" '
+                              f'title="See what Assistant did with this task">Why?</button>') if pro else ""
                 tools_html = (
                     f'<div class="todo-tools">'
                     f'  <span class="tool-label">Start automatically:</span>'
@@ -1797,6 +1882,7 @@ def render_todos_tab(world):
                     f'  <button class="tool-btn td-context-toggle" data-id="{e(td_id)}" title="Add details to this task">'
                     f'    Add details'
                     f'  </button>'
+                    f'{why_button}'
                     f'  <button class="tool-btn td-remove" data-id="{e(td_id)}" title="Remove this TODO (soft-delete: moved to removed[] in the JSON)">'
                     f'    remove'
                     f'  </button>'
@@ -1805,6 +1891,7 @@ def render_todos_tab(world):
                     f'  <textarea class="td-context-text" data-id="{e(td_id)}" rows="3" placeholder="Add a note. It will be saved with your name and the date."></textarea>'
                     f'  <button class="tool-btn td-context-save" data-id="{e(td_id)}">Save note</button>'
                     f'</div>'
+                    + (WHY_PANEL.format(id=e(td_id)) if pro else "")
                 )
             else:
                 tools_html = ""
@@ -4774,6 +4861,10 @@ If the TODO was deferred/blocked/done, it will be reopened.`)) return;
 }
 document.addEventListener('click', handleTodoToolsClick);
 """
+
+    if pro:  # the default page carries no part of this
+        css += WHY_CSS
+        js += WHY_JS
 
     body = f"""<!doctype html>
 <html lang="en"><head>

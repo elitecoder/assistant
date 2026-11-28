@@ -89,6 +89,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 import unicodedata
 import urllib.parse
 from uuid import UUID
@@ -834,6 +835,38 @@ def focus_workspace(ws_ref, workspace_id=None):
         return False, str(e)
 
 
+def _why_unreadable():
+    """The "unreadable" answer, even when `assistant.why` itself can't be loaded."""
+    try:
+        from assistant import why  # noqa: PLC0415
+        return why.empty("unreadable")
+    except Exception:  # noqa: BLE001
+        return {"state": "unreadable", "steps": [], "more": 0, "message": "Assistant can't read its record right now.",
+                "left_out": "", "note": "", "footer": ""}
+
+
+def why_of_task(td_id):
+    """The answer to "Why?" on a task card (Pro mode): the steps its trace id has, from `assistant.why`.
+    A malformed id, an id the task file doesn't hold and a task nothing is recorded for all get the same "none"
+    answer, so it never says whether an id exists. Only `items` and `completed` are searched: a removed task has no card
+    to ask from. It only reads: no lock, no write, no re-render. A task has no row of its own that was first seen, so
+    there is no "first seen" step and no "already here before the record" note. Never raises."""
+    try:
+        from assistant import todostore, why  # noqa: PLC0415
+        if not TD_ID_RE.match(td_id):
+            return why.empty("none")
+        data = json.loads(JSON_PATH.read_text())
+        found = next((i for i in [*(data.get("items") or []), *(data.get("completed") or [])]
+                      if isinstance(i, dict) and i.get("id") == td_id), None)
+        if found is None:
+            return why.empty("none")
+        answer = why.read(todostore.trace_of(found), row=False)
+        return why.empty("none") if answer["state"] == "none" else answer  # one "none", whatever the reason
+    except Exception:  # noqa: BLE001 - a record that can't be read answers in words, never with an error page
+        traceback.print_exc()
+        return _why_unreadable()
+
+
 def remove_item(td_id):
     with _todo_lock():
         data = load_json()
@@ -1191,6 +1224,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = dispatch_now(td_id)
             self._reply(200 if ok else 404, msg)
+            return
+
+        # POST /why/<td-id>  (Pro mode: the steps a task went through; anywhere else this path is unknown)
+        if len(parts) == 2 and parts[0] == "why" and _pro():
+            body = json.dumps(why_of_task(parts[1])).encode()
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
 
         if len(parts) != 2 or parts[0] not in ("toggle", "remove"):

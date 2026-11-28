@@ -112,6 +112,16 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
     stops the page from being built.
 
 ### Added
+- Each open task on the Tasks tab now has a **Why?** button in Pro mode. It
+  opens, under the card, the steps Assistant took with that task, oldest first,
+  in plain sentences with their times: how it was made, when it was queued or
+  started, when starting an agent failed and why, what was typed into the
+  session, and what the agent reported. It uses the records Assistant already
+  keeps and the same sentences as the Work queue page, and it shows none of the
+  task's title, details, source, link, or result. It records nothing and changes
+  nothing a task does. The panel stays open when the page refreshes by itself,
+  and the button works on a copy of the page opened as a file. In the default
+  mode nothing changes: the page and the server are the same as before.
 - Find out why a row is on your Work queue, and what Assistant has done with
   it. Every Open list row, Start here item, email, row waiting for your
   approval and Ready for you result now has a short **Why?** link next to
