@@ -122,6 +122,10 @@ While it's on, which is every install that doesn't turn it off:
 - Edits made through `~/.claude/skills/<name>` or
   `~/.claude/assistant-operating-guide.md` land in the downloaded copy and are
   lost at the next update. Edit skills in your checkout and merge them instead.
+- The downloaded copy follows main of `elitecoder/assistant`, or of the repo
+  you set with `"repo"`, whatever branch or fork your checkout is on.
+- A `config.json` that can't be read counts as on, so a typo in a file that
+  turns download updates off moves you to them at the next pulse.
 - If an update breaks the updater, the dashboard shows the error once an hour.
   If it breaks the pulse before the update step, nothing shows on the
   dashboard and updates stop. Either way, roll back with the command above, or

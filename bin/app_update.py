@@ -61,7 +61,8 @@ SELF_PLIST = f"launchagents/{self_update.SELF_PLIST_LABEL}.plist"
 REQUIRED_FILES = ("install.sh", "bin/pulse.py", "bin/app_update.py")
 DAEMON_LABEL = "com.mukul.assistant-daemon"
 PULSE_LABEL = self_update.SELF_PLIST_LABEL
-PULSE_WAIT_SEC = 600
+PULSE_WAIT_SEC = 3600
+GONE_WAIT_SEC = 10
 
 
 def app_root() -> Path:
@@ -267,6 +268,9 @@ def _reload(label: str, plist: Path, current: str) -> str | None:
     launchctl shows it loaded from `current`, otherwise why it isn't."""
     domain = f"gui/{os.getuid()}"
     subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
+    gone_by = time.monotonic() + GONE_WAIT_SEC
+    while _loaded(label) is not None and time.monotonic() < gone_by:
+        time.sleep(0.2)
     for attempt in (["bootstrap", domain, str(plist)], ["bootstrap", domain, str(plist)],
                     ["load", str(plist)]):
         started = subprocess.run(["launchctl", *attempt], capture_output=True, text=True)
@@ -308,11 +312,11 @@ def _alive(pid: int) -> bool:
 
 
 def reload_pulse(pid: int, wait_sec: int = PULSE_WAIT_SEC) -> str | None:
-    """Once the pulse run `pid` has ended, reload the pulse's LaunchAgent so
-    the next run starts from `current`. None when that worked, otherwise why
-    it didn't."""
+    """Once the pulse run `pid` has ended, and no other pulse run has started,
+    reload the pulse's LaunchAgent so the next run starts from `current`. None
+    when that worked, otherwise why it didn't."""
     deadline = time.monotonic() + wait_sec
-    while _alive(pid):
+    while _alive(pid) or "state = running" in (_loaded(PULSE_LABEL) or ""):
         if time.monotonic() > deadline:
             return f"the pulse run {pid} didn't end within {wait_sec}s"
         time.sleep(1)

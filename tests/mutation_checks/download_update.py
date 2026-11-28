@@ -522,8 +522,8 @@ CHECKS = (
     (
         'the reload helper waits for the pulse run to end',
         AU,
-        '    while _alive(pid):\n',
-        '    while False:\n',
+        '    while _alive(pid) or "state = running" in (_loaded(PULSE_LABEL) or ""):\n',
+        '    while "state = running" in (_loaded(PULSE_LABEL) or ""):\n',
         T + "test_the_reload_helper_waits_for_the_pulse_run_to_end_then_reloads_it",
     ),
     (
@@ -602,5 +602,19 @@ CHECKS = (
         '        fix = "a newer main replaces it" if result.get("source") == "download" else "pull by hand if this is wrong"\n',
         '        fix = "pull by hand if this is wrong"\n',
         T + "test_a_refused_download_says_a_newer_main_replaces_it",
+    ),
+    (
+        "the reload helper waits while another pulse run is going",
+        AU,
+        '    while _alive(pid) or "state = running" in (_loaded(PULSE_LABEL) or ""):\n',
+        '    while _alive(pid):\n',
+        T + "test_the_reload_helper_waits_while_another_pulse_run_is_going",
+    ),
+    (
+        "a service is started again only once its old copy is gone",
+        AU,
+        '    while _loaded(label) is not None and time.monotonic() < gone_by:\n',
+        '    while False:\n',
+        T + "test_a_service_is_started_again_only_once_its_old_copy_is_gone",
     ),
 )

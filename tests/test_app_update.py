@@ -192,9 +192,40 @@ def test_the_reload_helper_waits_for_the_pulse_run_to_end_then_reloads_it(au, tm
     ended.wait()
     assert au.reload_pulse(ended.pid) is None
     uid = os.getuid()
-    assert launchctl()[-3:-1] == [f"bootout gui/{uid}/com.assistant.assistant-pulse",
-                                  f"bootstrap gui/{uid} {tmp_path}/Library/LaunchAgents/com.assistant.assistant-pulse.plist"]
+    assert [c for c in launchctl() if not c.startswith("print")] == [
+        f"bootout gui/{uid}/com.assistant.assistant-pulse",
+        f"bootstrap gui/{uid} {tmp_path}/Library/LaunchAgents/com.assistant.assistant-pulse.plist"]
     assert current in (tmp_path / "loaded/com.assistant.assistant-pulse").read_text()
+
+
+def test_the_reload_helper_waits_while_another_pulse_run_is_going(au, tmp_path, launchctl):
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", None)
+    (tmp_path / "loaded").mkdir(exist_ok=True)
+    (tmp_path / "loaded/com.assistant.assistant-pulse").write_text("\tstate = running\narguments = { /old/bin/run-pulse.py }\n")
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert au.reload_pulse(ended.pid, wait_sec=0) == f"the pulse run {ended.pid} didn't end within 0s"
+    assert not [c for c in launchctl() if c.startswith(("bootout", "bootstrap"))]
+    (tmp_path / "loaded/com.assistant.assistant-pulse").write_text("\tstate = not running\narguments = { /old/bin/run-pulse.py }\n")
+    assert au.reload_pulse(ended.pid, wait_sec=0) is None
+
+
+def test_a_service_is_started_again_only_once_its_old_copy_is_gone(au, tmp_path, launchctl):
+    set_up(au, tmp_path)
+    agent(tmp_path, "com.assistant.slack-reactor", f"{tmp_path}/.assistant/app/current/bin/r.sh", "/old/bin/r.sh")
+    (tmp_path / "fake-bin/launchctl").write_text(FAKE_LAUNCHCTL.replace(
+        '  print) [', '  print) if [ -f "$HOME/stopping-$label" ]; then n=$(cat "$HOME/stopping-$label"); '
+        'if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$HOME/stopping-$label"; echo "state = running"; exit 0; fi; '
+        'rm "$HOME/stopping-$label"; exit 113; fi; [').replace(
+        '  bootout) rm', '  bootout) echo 3 > "$HOME/stopping-$label"; rm').replace(
+        '  bootstrap) label="$(basename "$3" .plist)";', '  bootstrap) label="$(basename "$3" .plist)"; '
+        '[ -f "$HOME/stopping-$label" ] && { echo "Bootstrap failed: 5" >&2; exit 5; };').replace(
+        '  load) label="$(basename "$2" .plist)";', '  load) label="$(basename "$2" .plist)"; '
+        '[ -f "$HOME/stopping-$label" ] && { echo "Load failed: 5" >&2; exit 5; };'))
+    result = au.maybe_update(now=5000, from_pulse=False, opener=GitHub(OLD))
+    assert result["moved_services"] == ["com.assistant.slack-reactor"] and "error" not in result
+    assert [c.split()[0] for c in launchctl()].count("bootstrap") == 1
 
 
 def test_the_reload_command_reports_what_happened(au, tmp_path, launchctl, capsys):
