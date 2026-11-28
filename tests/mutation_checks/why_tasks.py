@@ -40,7 +40,7 @@ CHECKS = (
     (
         "the style and the script are in the Tasks tab in Pro mode only, so the default page is the page it always was",
         RENDERER,
-        '                  if mode.is_pro() else "")\n',
+        '                  if has_why else "")\n',
         '                  if True else "")\n',
         DEFAULT_PAGE,
     ),

@@ -1829,6 +1829,7 @@ def render_todos_tab(world):
 
     p0_p1 = len(by_pri["P0"]) + len(by_pri["P1"])
     sections = []
+    has_why = False  # whether any card carries the Pro "Why?" button
     for label, prios in [("P0 / P1 — top", ["P0", "P1"]), ("P2 / P3 — backlog", ["P2", "P3"]), ("P4 — someday", ["P4"])]:
         bucket = []
         for pr in prios:
@@ -1875,6 +1876,7 @@ def render_todos_tab(world):
                 n_active = " active" if ad_state == "null" else ""
                 # Pro mode: what Assistant did with the task, in plain sentences (the script and styles that run it
                 # are added to the page in Pro mode only, so the default page is the same as it always was).
+                has_why = has_why or pro
                 why_button = (f'  <button class="tool-btn td-why" data-id="{e(td_id)}" aria-expanded="false" onclick="{WHY_ONCLICK}" '
                               f'title="See what Assistant did with this task">Why?</button>') if pro else ""
                 tools_html = (
@@ -1938,7 +1940,7 @@ def render_todos_tab(world):
   <div class="feed">{''.join(rows)}</div>
 </div>""")
     why_assets = (f'<style>{WHY_CSS}</style><script type="text/plain" id="why-source">{WHY_JS}</script>'
-                  if mode.is_pro() else "")
+                  if has_why else "")
     return _dispatch_cap_notice() + why_assets + "".join(sections), p0_p1
 
 

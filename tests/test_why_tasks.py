@@ -338,3 +338,8 @@ def test_the_head_of_the_page_is_the_same_in_both_modes_so_a_switch_without_a_re
     assert todos.index('id="why-source"') < todos.index('class="tool-btn td-why"')
     assert 'type="text/plain"' in todos[todos.index('id="why-source"') - 40:todos.index('id="why-source"')], "inert"
     assert "td-why" in todos and 'onclick="if(!window.whyToggle)' in todos
+
+
+def test_a_pro_tasks_tab_with_no_task_card_carries_none_of_the_feature(tmp_path, monkeypatch):
+    page = render_page(tmp_path, monkeypatch, pro=True, items=[{"title": "No id", "priority": "P2", "status": "open"}])
+    assert "why-source" not in page and "todo-why" not in page and "td-why" not in page
