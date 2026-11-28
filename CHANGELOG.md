@@ -112,10 +112,14 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
     stops the page from being built.
 
 ### Added
-- Update Assistant by downloading main from GitHub, with no git. It's off by
-  default; turn it on with `"self_update": {"download": true}` in
-  `~/.assistant/config.json`, then run `bin/app_update.py --force` once from
-  your checkout. Assistant then runs from `~/.assistant/app/current`. About
+- Assistant now updates by downloading main from GitHub, with no git. It's on
+  by default; `"self_update": {"download": false}` in
+  `~/.assistant/config.json` turns it off, and a missing or unreadable file
+  leaves it on. The first pulse, still running from your checkout, makes the
+  first download, moves every service onto `~/.assistant/app/current`, and
+  starts a helper that reloads the pulse itself once that run ends, so the
+  pulse never restarts itself mid-run. `bin/app_update.py --force` makes the
+  switch at once. Assistant then runs from `~/.assistant/app/current`. About
   once an hour the pulse asks GitHub for main's newest commit and downloads it.
   It refuses a commit whose archive holds links, or whose files Assistant runs
   have a conflict marker or Python that won't parse. Otherwise it switches
@@ -126,7 +130,10 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   keeps failing shows as a failed update. The Slack session moves to the new
   folder before it answers its next message. While it's on, the
   lessons tool refuses Observer, Strategist, and Assistant repo lessons, which
-  the next update would lose, and the setup check stops requiring git. See
+  the next update would lose; semantic memory search uses word matching; the
+  Slack reactor reinstalls its npm packages after each update, and fails to
+  start then when you're offline; and edits through `~/.claude/skills` are
+  lost at the next update. The setup check stops requiring git. See
   [Update by download, without git](docs/configuration.md#update-by-download-without-git)
   for what changes while it's on and how to turn it off.
 - When the self-update step itself crashes, in either update mode, the pulse

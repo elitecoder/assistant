@@ -129,14 +129,17 @@ def observer_enabled() -> bool:
 
 
 def download_updates() -> dict | None:
-    """The self_update block when config.json has {"self_update": {"download":
-    true}}: Assistant then updates by downloading main, not with git. None for
-    a missing or unreadable file, a missing key, or any other value."""
+    """The self_update block ({} when there's none) while Assistant updates by
+    downloading main, not with git. That's the default: None only when
+    config.json sets self_update.download to false. A missing or unreadable
+    file counts as on."""
     try:
         block = _read_config().get("self_update")
     except (OSError, ValueError):
-        return None
-    return block if isinstance(block, dict) and block.get("download") is True else None
+        return {}
+    if not isinstance(block, dict):
+        return {}
+    return None if block.get("download") is False else block
 
 # The background jobs that are off until someone turns them on in config.json.
 # `decisions` is the job that turns GitHub and session events into the decision

@@ -1,5 +1,5 @@
-"""Assistant updates by downloading main from GitHub, with no git, once
-{"self_update": {"download": true}} is in config.json."""
+"""Assistant updates by downloading main from GitHub, with no git, unless
+{"self_update": {"download": false}} is in config.json."""
 from __future__ import annotations
 
 import importlib.util
@@ -10,6 +10,7 @@ import os
 import plistlib
 import runpy
 import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -42,7 +43,6 @@ def au(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setitem(sys.modules, "self_update", load("self_update", REPO / "bin/self_update.py"))
     mod = load("app_update_mod", REPO / "bin/app_update.py")
-    monkeypatch.setattr(mod, "HERE", (tmp_path / ".assistant/app/running/bin/app_update.py").resolve())
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     (fake_bin / "launchctl").write_text(FAKE_LAUNCHCTL)
@@ -52,8 +52,24 @@ def au(tmp_path, monkeypatch):
 
 
 def turn_on(home: Path, **extra) -> None:
+    """On is the default, so this writes only the extra settings."""
     (home / ".assistant").mkdir(exist_ok=True)
-    (home / ".assistant/config.json").write_text(json.dumps({"self_update": {"download": True, **extra}}))
+    (home / ".assistant/config.json").write_text(json.dumps({"self_update": extra}))
+
+
+@pytest.fixture
+def pulse_loaded(au, tmp_path, monkeypatch):
+    """The pulse's LaunchAgent, loaded from `current`. Lists each reload helper started."""
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", f"{current}/bin/run-pulse.py")
+    helpers = []
+    monkeypatch.setattr(au, "_start_pulse_reload", helpers.append)
+    return helpers
+
+
+def turn_off(home: Path) -> None:
+    (home / ".assistant").mkdir(exist_ok=True)
+    (home / ".assistant/config.json").write_text(json.dumps({"self_update": {"download": False}}))
 
 
 def archive(sha: str, files: dict[str, str] | None = None, entries=()) -> bytes:
@@ -102,7 +118,7 @@ def runs(home: Path) -> list[str]:
 
 
 def set_up(au, home: Path, sha: str = OLD, **extra) -> None:
-    """Turn the setting on and run the first download by hand, as the docs say."""
+    """Make the first download by hand."""
     turn_on(home, **extra)
     result = au.maybe_update(now=1000, from_pulse=False, opener=GitHub(sha, {sha: archive(sha)}))
     assert result["changed"] and result["install_rc"] == 0
@@ -119,21 +135,92 @@ def test_the_first_download_by_hand_unpacks_main_points_current_at_it_and_instal
     assert os.access(app / NEW / "install.sh", os.X_OK)
 
 
-def test_the_pulse_never_makes_the_first_download(au, tmp_path, monkeypatch):
-    turn_on(tmp_path)
-    monkeypatch.setattr(au, "HERE", REPO / "bin/app_update.py")
-    gh = GitHub(NEW, {NEW: archive(NEW)})
-    result = au.maybe_update(now=1000, opener=gh)
-    assert result["skipped_reason"] == "not-set-up" and "--force" in result["error"]
-    assert gh.urls == [] and not (tmp_path / ".assistant/app/current").exists()
+def test_the_pulse_running_from_the_checkout_makes_the_first_switch_and_reloads_itself_after_the_run(
+        au, tmp_path, monkeypatch, launchctl):
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/Users/me/dev/assistant/bin/run-pulse.py")
+    agent(tmp_path, "com.assistant.slack-reactor", f"{current}/bin/r.sh", "/Users/me/dev/assistant/bin/r.sh")
+    helpers = []
+    monkeypatch.setattr(au, "_start_pulse_reload", helpers.append)
+    result = au.maybe_update(now=1000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    app = tmp_path / ".assistant/app"
+    assert result["changed"] and result["install_rc"] == 0 and "error" not in result
+    assert os.readlink(app / "current") == NEW and runs(tmp_path) == [f"{app}/current 1 --apply"]
+    assert result["moved_services"] == ["com.assistant.slack-reactor"]
+    assert not [c for c in launchctl() if "assistant-pulse" in c and not c.startswith("print")]
+    assert helpers == [app] and result["pulse_reload"] == "after this run"
 
 
-def test_a_pulse_still_running_from_the_checkout_never_updates(au, tmp_path, monkeypatch):
+def test_a_pulse_still_loaded_from_elsewhere_after_its_reload_says_so_and_tries_again(au, tmp_path, monkeypatch, launchctl):
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/Users/me/dev/assistant/bin/run-pulse.py")
+    helpers = []
+    monkeypatch.setattr(au, "_start_pulse_reload", helpers.append)
+    au.maybe_update(now=1000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    again = au.maybe_update(now=1000 + 3600, opener=GitHub(NEW))
+    assert "the pulse still runs from outside current" in again["error"] and len(helpers) == 2
+    (tmp_path / "loaded/com.assistant.assistant-pulse").write_text(f"arguments = {{ {current}/bin/run-pulse.py }}\n")
+    moved = au.maybe_update(now=1000 + 7200, opener=GitHub(NEW))
+    assert "error" not in moved and "pulse_reload" not in moved and len(helpers) == 2
+    assert "pulse_reload_ts" not in json.loads((tmp_path / ".assistant/app-update.json").read_text())
+
+
+def test_a_pulse_whose_launch_agent_changed_is_reloaded_after_the_run(au, tmp_path, monkeypatch, launchctl):
+    current = f"{tmp_path}/.assistant/app/current"
     set_up(au, tmp_path)
-    monkeypatch.setattr(au, "HERE", REPO / "bin/app_update.py")
-    gh = GitHub(NEW, {NEW: archive(NEW)})
-    assert au.maybe_update(now=5000, opener=gh)["skipped_reason"] == "not-set-up"
-    assert gh.urls == [] and len(runs(tmp_path)) == 1
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", f"{current}/bin/run-pulse.py")
+    helpers = []
+    monkeypatch.setattr(au, "_start_pulse_reload", helpers.append)
+    assert "pulse_reload" not in au.maybe_update(now=5000, opener=GitHub(OLD))
+    assert au.maybe_update(now=9000, opener=GitHub(NEW, {NEW: archive(NEW)}))["pulse_reload"] == "after this run"
+    assert len(helpers) == 1
+
+
+def test_a_pulse_that_isnt_loaded_is_never_loaded(au, tmp_path, monkeypatch, launchctl):
+    helpers = []
+    monkeypatch.setattr(au, "_start_pulse_reload", helpers.append)
+    result = au.maybe_update(now=1000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    assert result["changed"] and helpers == [] and "pulse_reload" not in result
+
+
+def test_the_reload_helper_waits_for_the_pulse_run_to_end_then_reloads_it(au, tmp_path, launchctl):
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/Users/me/dev/assistant/bin/run-pulse.py")
+    assert au.reload_pulse(os.getpid(), wait_sec=0) == f"the pulse run {os.getpid()} didn't end within 0s"
+    assert not [c for c in launchctl() if c.startswith(("bootout", "bootstrap"))]
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert au.reload_pulse(ended.pid) is None
+    uid = os.getuid()
+    assert launchctl()[-3:-1] == [f"bootout gui/{uid}/com.assistant.assistant-pulse",
+                                  f"bootstrap gui/{uid} {tmp_path}/Library/LaunchAgents/com.assistant.assistant-pulse.plist"]
+    assert current in (tmp_path / "loaded/com.assistant.assistant-pulse").read_text()
+
+
+def test_the_reload_command_reports_what_happened(au, tmp_path, launchctl, capsys):
+    current = f"{tmp_path}/.assistant/app/current"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/Users/me/dev/assistant/bin/run-pulse.py")
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert au.main(["--reload-pulse", str(ended.pid)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"pulse_reloaded": True, "error": None}
+    (tmp_path / "fake-bin/launchctl").write_text(FAKE_LAUNCHCTL.replace(
+        'bootstrap) label', 'bootstrap) echo "Bootstrap failed: 5" >&2; exit 5; label').replace(
+        'load) label', 'load) echo "Load failed: 5" >&2; exit 5; label'))
+    (tmp_path / "loaded/com.assistant.assistant-pulse").unlink()
+    assert au.main(["--reload-pulse", str(ended.pid)]) == 1
+    assert json.loads(capsys.readouterr().out)["error"] == "Load failed: 5"
+
+
+def test_the_reload_helper_is_started_outside_the_pulse_run(au, tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(au.subprocess, "Popen", lambda args, **kw: started.append((args, kw)))
+    app = tmp_path / ".assistant/app"
+    au._start_pulse_reload(app)
+    ((args, kw),) = started
+    assert args == [sys.executable, "-I", str(app / "current/bin/app_update.py"), "--reload-pulse", str(os.getpid())]
+    assert kw["start_new_session"] and kw["stdin"] == subprocess.DEVNULL
+    assert kw["stdout"].name == str(tmp_path / ".assistant/logs/app-update-pulse-reload.log")
 
 
 def test_a_manual_run_reinstalls_when_the_links_point_elsewhere(au, tmp_path):
@@ -169,14 +256,14 @@ def test_the_pulse_updates_and_installs_with_the_pulse_flag(au, tmp_path):
     assert os.readlink(app / "current") == NEW and os.readlink(app / "previous") == OLD
 
 
-def test_a_new_commit_moves_previous_and_deletes_older_folders(au, tmp_path):
+def test_a_new_commit_moves_previous_and_deletes_older_folders(au, tmp_path, pulse_loaded):
     set_up(au, tmp_path)
     app = tmp_path / ".assistant/app"
     au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
     result = au.maybe_update(now=9000, opener=GitHub(NEWER, {NEWER: archive(NEWER)}))
     assert os.readlink(app / "current") == NEWER and os.readlink(app / "previous") == NEW
     assert result["pruned"] == [OLD] and not (app / OLD).exists()
-    assert result["from_sha"] == NEW[:12] and result["self_plist_reload_deferred"]
+    assert result["from_sha"] == NEW[:12] and result["pulse_reload"] == "after this run"
 
 
 def test_nothing_is_deleted_while_a_service_restart_is_owed(au, tmp_path):
@@ -216,12 +303,12 @@ def test_a_service_restart_that_failed_is_tried_again_next_time(au, tmp_path):
     assert result["installed"] and len(runs(tmp_path)) == 2
 
 
-def test_an_unchanged_pulse_plist_is_not_reported_as_needing_a_reload(au, tmp_path):
+def test_an_unchanged_pulse_plist_is_not_reported_as_needing_a_reload(au, tmp_path, pulse_loaded):
     turn_on(tmp_path)
     plist = {"launchagents/com.assistant.assistant-pulse.plist": "<plist/>\n"}
     au.maybe_update(now=1000, from_pulse=False, opener=GitHub(OLD, {OLD: archive(OLD, plist)}))
     result = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, plist)}))
-    assert result["changed"] and "self_plist_reload_deferred" not in result
+    assert result["changed"] and "pulse_reload" not in result and pulse_loaded == []
 
 
 @pytest.mark.parametrize("files,problem", [
@@ -332,12 +419,20 @@ def test_another_repo_can_be_named(au, tmp_path):
     assert urls == ["https://api.github.com/repos/me/fork/commits/main"]
 
 
-@pytest.mark.parametrize("config", [None, {}, {"self_update": {"download": "true"}},
-                                    {"self_update": {"download": 1}}, {"self_update": True}, "not json"])
-def test_it_does_nothing_unless_the_setting_is_true(au, tmp_path, config):
+@pytest.mark.parametrize("config", [None, {}, {"self_update": {"download": "false"}},
+                                    {"self_update": {"download": 0}}, {"self_update": False}, "not json"])
+def test_it_is_on_unless_the_setting_is_false(au, tmp_path, config):
     (tmp_path / ".assistant").mkdir()
     if config is not None:
         (tmp_path / ".assistant/config.json").write_text(config if isinstance(config, str) else json.dumps(config))
+    gh = GitHub(NEW, {NEW: archive(NEW)})
+    assert au.maybe_update(now=1000, from_pulse=False, opener=gh)["changed"]
+    assert gh.urls[0] == "https://api.github.com/repos/elitecoder/assistant/commits/main"
+    assert mode.download_updates() is not None
+
+
+def test_only_download_false_turns_it_off(au, tmp_path):
+    turn_off(tmp_path)
     gh = GitHub(NEW, {NEW: archive(NEW)})
     assert au.maybe_update(now=1000, from_pulse=False, opener=gh) is None and gh.urls == []
     assert mode.download_updates() is None
@@ -413,8 +508,9 @@ def test_rollback_with_no_previous_version_changes_nothing(au, tmp_path):
 
 
 def test_the_command_refuses_to_run_while_the_setting_is_off(au, tmp_path, capsys):
+    turn_off(tmp_path)
     assert au.main([]) == 2
-    assert '"self_update": {"download": true}' in capsys.readouterr().err
+    assert '"self_update": {"download": false}' in capsys.readouterr().err
 
 
 def test_the_command_rolls_back(au, tmp_path, capsys):
@@ -546,7 +642,18 @@ def test_with_the_setting_on_the_pulse_downloads_and_never_runs_the_git_updater(
     assert row["evidence"] == f"downloaded {OLD[:12]}..{NEW[:12]}; install=ran"
 
 
+def test_the_ledger_says_when_the_pulse_restarts_onto_the_new_version(pulse, tmp_path, monkeypatch):
+    done = {"attempted": True, "changed": True, "installed": True, "install_rc": 0, "skipped_reason": None,
+            "source": "download", "from_sha": "", "to_sha": NEW[:12], "pulse_reload": "after this run"}
+    monkeypatch.setitem(sys.modules, "app_update", fake("app_update", done, []))
+    pulse.self_update_pulse(7)
+    (row,) = [r for r in ledger(tmp_path) if r["kind"] == "self-update"]
+    assert row["outcome"] == "verified"
+    assert row["evidence"] == f"downloaded first version..{NEW[:12]}; install=ran; the pulse restarts onto it after this run"
+
+
 def test_with_the_setting_off_the_pulse_uses_the_git_updater(pulse, tmp_path, monkeypatch):
+    turn_off(tmp_path)
     calls = []
     monkeypatch.setitem(sys.modules, "app_update", fake("app_update", {}, calls))
     monkeypatch.setitem(sys.modules, "self_update", fake("self_update", None, calls))
@@ -572,12 +679,12 @@ def test_an_install_that_hangs_is_stopped_and_reported(au, tmp_path, monkeypatch
     assert result["install_rc"] == -1 and "timed out after 1s" in result["error"]
 
 
-def test_a_pulse_plist_the_old_version_lacked_counts_as_changed(au, tmp_path):
+def test_a_pulse_plist_the_old_version_lacked_counts_as_changed(au, tmp_path, pulse_loaded):
     turn_on(tmp_path)
     au.maybe_update(now=1000, from_pulse=False,
                     opener=GitHub(OLD, {OLD: archive(OLD, {"launchagents/com.assistant.assistant-pulse.plist": None})}))
     result = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
-    assert result["self_plist_reload_deferred"]
+    assert result["pulse_reload"] == "after this run" and len(pulse_loaded) == 1
 
 
 def test_each_attempt_and_each_pause_is_logged(au, tmp_path, monkeypatch, caplog):
@@ -601,10 +708,13 @@ def test_the_command_updates_now(au, tmp_path, monkeypatch, capsys):
     assert au.main(["--force"]) == 1
 
 
-def test_running_the_file_runs_the_command(au, tmp_path):
+def test_running_the_file_runs_the_command(au, tmp_path, monkeypatch, capsys):
+    turn_off(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["app_update.py"])
     with pytest.raises(SystemExit) as stop:
         runpy.run_path(str(REPO / "bin/app_update.py"), run_name="__main__")
     assert stop.value.code == 2
+    assert '"download": false' in capsys.readouterr().err
 
 
 FAKE_LAUNCHCTL = """#!/bin/bash
@@ -648,11 +758,17 @@ def test_a_manual_run_moves_services_still_loaded_from_the_checkout(au, tmp_path
     assert not any("elsewhere" in c for c in calls)
 
 
-def test_the_pulse_never_reloads_services_itself(au, tmp_path, launchctl):
+def test_the_pulse_moves_other_services_but_never_reloads_itself_or_the_daemon(au, tmp_path, monkeypatch, launchctl):
     set_up(au, tmp_path)
-    agent(tmp_path, "com.assistant.slack-reactor", f"{tmp_path}/.assistant/app/current/bin/r.sh", "/old/bin/r.sh")
-    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
-    assert not [c for c in launchctl() if c.startswith(("bootout", "bootstrap", "load"))]
+    current = f"{tmp_path}/.assistant/app/current"
+    monkeypatch.setattr(au, "_start_pulse_reload", lambda root: None)
+    agent(tmp_path, "com.assistant.slack-reactor", f"{current}/bin/r.sh", "/old/bin/r.sh")
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/old/bin/run-pulse.py")
+    agent(tmp_path, "com.mukul.assistant-daemon", f"{current}/bin/daemon.py", "/old/bin/daemon.py")
+    result = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    assert result["moved_services"] == ["com.assistant.slack-reactor"]
+    reloads = [c for c in launchctl() if c.startswith(("bootout", "bootstrap", "load"))]
+    assert reloads and all("slack-reactor" in c for c in reloads)
 
 
 def test_a_manual_run_when_up_to_date_still_moves_services(au, tmp_path, launchctl):
@@ -693,8 +809,8 @@ def test_an_unreadable_launch_agent_is_left_alone(au, tmp_path, launchctl):
 
 @pytest.mark.parametrize("on,status", [(True, "PASS"), (False, "FAIL")])
 def test_the_setup_check_needs_git_only_for_git_updates(au, tmp_path, monkeypatch, on, status):
-    if on:
-        turn_on(tmp_path)
+    if not on:
+        turn_off(tmp_path)
     doctor = load("doctor_mod", REPO / "bin/assistant-doctor.py")
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     check = doctor.check_git()
@@ -702,6 +818,7 @@ def test_the_setup_check_needs_git_only_for_git_updates(au, tmp_path, monkeypatc
 
 
 def test_with_the_setting_off_a_downloaded_copy_never_runs_the_git_updater(pulse, tmp_path, monkeypatch):
+    turn_off(tmp_path)
     calls = []
     monkeypatch.setitem(sys.modules, "self_update", fake("self_update", None, calls))
     monkeypatch.setattr(pulse, "REPO", tmp_path / ".assistant/app" / NEW)
@@ -729,6 +846,7 @@ def test_a_held_rollback_is_quiet_in_the_ledger(pulse, tmp_path, monkeypatch):
 
 
 def test_the_git_update_is_still_described_as_a_pull(pulse, tmp_path, monkeypatch):
+    turn_off(tmp_path)
     pulled = {"attempted": True, "changed": True, "installed": False, "skipped_reason": None,
               "from_sha": OLD[:12], "to_sha": NEW[:12], "files_changed": ["bin/x.py", "docs/y.md"]}
     monkeypatch.setitem(sys.modules, "self_update", fake("self_update", pulled, []))
@@ -826,9 +944,8 @@ def test_the_lessons_tool_still_opens_a_checkout_store_for_trimming(au, tmp_path
     assert opened == [["true", str(tmp_path / ".claude/CLAUDE.md")]]
 
 
-def test_the_manual_first_run_from_the_checkout_is_not_refused(au, tmp_path, monkeypatch):
+def test_the_manual_first_run_from_the_checkout_is_not_refused(au, tmp_path):
     turn_on(tmp_path)
-    monkeypatch.setattr(au, "HERE", REPO / "bin/app_update.py")
     result = au.maybe_update(now=1000, from_pulse=False, opener=GitHub(NEW, {NEW: archive(NEW)}))
     assert result["changed"] and result["install_rc"] == 0
 
@@ -872,10 +989,17 @@ def test_download_updates_clear_the_git_updaters_dirty_clock(pulse, tmp_path, mo
     assert json.loads(marker.read_text()) == {"last_attempt_ts": 5}
 
 
-def test_an_unreadable_config_in_a_downloaded_copy_says_to_fix_the_file(pulse, tmp_path):
-    (tmp_path / ".assistant/config.json").write_text("{not json")
-    result = pulse._download_off_result(now=1000)
-    assert "config.json can't be read" in result["error"] and "install.sh" not in result["error"]
+@pytest.mark.parametrize("config", [None, "{not json"])
+def test_with_no_setting_or_an_unreadable_config_the_pulse_downloads(pulse, tmp_path, monkeypatch, config):
+    if config:
+        (tmp_path / ".assistant/config.json").write_text(config)
+    calls = []
+    monkeypatch.setitem(sys.modules, "app_update", fake("app_update", None, calls))
+    monkeypatch.setitem(sys.modules, "self_update", fake("self_update", None, calls))
+    monkeypatch.setattr(pulse, "REPO", tmp_path / ".assistant/app" / NEW)
+    pulse.self_update_pulse(7)
+    assert calls == [("app_update", ())]
+    assert [r for r in ledger(tmp_path) if r["kind"].startswith("self-update")] == []
 
 
 def test_a_launch_agent_with_a_comment_xml_parsers_reject_is_still_moved(au, tmp_path, launchctl):

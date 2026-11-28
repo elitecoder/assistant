@@ -548,13 +548,8 @@ def _download_off_result(now: float | None = None) -> dict | None:
     updates off. The git update must not run there."""
     if not _due(DOWNLOAD_OFF_NOTED, time.time() if now is None else now, 86400):
         return None
-    broken = mode.config_error()
-    if broken:
-        why = (f"download updates are paused because config.json can't be read ({broken}); "
-               "fix the file and they resume")
-    else:
-        why = ("Assistant runs from a downloaded copy, but download updates are off; to go back "
-               "to git updates, run install.sh --apply from your checkout")
+    why = ("Assistant runs from a downloaded copy, but config.json turns download updates off; to go "
+           "back to git updates, run install.sh --apply from your checkout")
     return {"attempted": True, "skipped_reason": "download-off", "error": why}
 
 
@@ -648,6 +643,8 @@ def self_update_pulse(pulse_idx: int) -> None:
             evidence += f"; {result['error']}"[:300]
         if result.get("self_plist_reload_deferred"):
             evidence += "; pulse-plist reload deferred"
+        if result.get("pulse_reload"):
+            evidence += "; the pulse restarts onto it after this run"
         key = f"self-update-{result.get('to_sha', pulse_idx)}"
     elif reason in ("dirty", "ahead"):
         # Operator has local state we won't clobber — surface it, don't fail.

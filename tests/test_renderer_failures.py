@@ -15,6 +15,12 @@ NOW = datetime(2026, 11, 20, 12, 0).timestamp()  # a Friday, noon local time
 HOUR = 3600
 
 
+def git_mode(mod) -> None:
+    config = mod.HOME / ".assistant/config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('{"self_update": {"download": false}}')
+
+
 @pytest.fixture
 def mod(tmp_path):
     (tmp_path / ".assistant").mkdir()
@@ -80,6 +86,7 @@ def test_the_date_shows_once_the_run_is_more_than_six_days_old(mod):
 
 
 def test_a_paused_self_update_gives_a_command_that_works_when_pasted(mod):
+    git_mode(mod)
     fail(3, "fetch failed: fatal: couldn't find remote ref feat/x", step=1, cap=4 * HOUR)
     until = failwatch.backed_off("self-update", now=NOW)
     html = mod.render_failure_alerts(now=NOW)
@@ -92,6 +99,7 @@ def test_a_paused_self_update_gives_a_command_that_works_when_pasted(mod):
 
 
 def test_the_command_quotes_an_install_folder_with_a_space(mod, monkeypatch):
+    git_mode(mod)
     monkeypatch.setattr(mod, "REPO", Path("/Users/me/My Assistant"))
     monkeypatch.setattr(mod.sys, "executable", "/opt/my python/bin/python3")
     fail(3, "boom", step=1, cap=4 * HOUR)
@@ -291,8 +299,7 @@ def test_any_other_error_means_no_box_and_the_page_still_renders(mod, monkeypatc
 
 
 @pytest.mark.parametrize("set_up", [True, False])
-def test_with_download_updates_on_the_command_runs_the_download_updater(mod, tmp_path, set_up):
-    (tmp_path / ".assistant/config.json").write_text('{"self_update": {"download": true}}')
+def test_by_default_the_command_runs_the_download_updater(mod, tmp_path, set_up):
     script = tmp_path / ".assistant/app/current/bin/app_update.py"
     if set_up:
         script.parent.mkdir(parents=True)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """app_update — keep Assistant current by downloading main from GitHub.
 
-Off unless ~/.assistant/config.json has {"self_update": {"download": true}}.
-While it's off, the pulse keeps using bin/self_update.py.
+On unless ~/.assistant/config.json has {"self_update": {"download": false}}.
+While it's off, the pulse uses bin/self_update.py, which updates with git.
 
 Assistant runs from ~/.assistant/app/current, a link to
 ~/.assistant/app/<commit>/. Your checkout is never read or written, and no git
@@ -16,7 +16,12 @@ runs. Once an hour, the pulse:
      once a day, until main moves.
   4. Points `current` at the new folder in one step, points `previous` at the
      old one, and runs install.sh --apply from `current`.
-  5. Deletes every other downloaded folder.
+  5. Reloads each Assistant service still loaded from elsewhere. The pulse
+     can't reload itself, so a helper reloads it once this pulse run ends.
+  6. Deletes every other downloaded folder.
+
+The first pulse after this turns on, running from your checkout, makes the
+first download and moves every service, itself included, onto `current`.
 
 Run it by hand:
   app_update.py --force     update now, ignoring the hourly limit; ends a rollback hold
@@ -55,7 +60,8 @@ SLUG = re.compile(r"[\w.-]+/[\w.-]+")
 SELF_PLIST = f"launchagents/{self_update.SELF_PLIST_LABEL}.plist"
 REQUIRED_FILES = ("install.sh", "bin/pulse.py", "bin/app_update.py")
 DAEMON_LABEL = "com.mukul.assistant-daemon"
-HERE = Path(__file__).resolve()
+PULSE_LABEL = self_update.SELF_PLIST_LABEL
+PULSE_WAIT_SEC = 600
 
 
 def app_root() -> Path:
@@ -246,39 +252,83 @@ def run_install(root: Path, *, from_pulse: bool) -> tuple[int, str]:
     return p.returncode, ((p.stderr or p.stdout or "")[-500:] if p.returncode else "")
 
 
-def repoint_services(root: Path) -> list[str]:
+def _agents() -> Path:
+    return Path(os.environ["HOME"]) / "Library/LaunchAgents"
+
+
+def _loaded(label: str) -> str | None:
+    """launchctl's description of a loaded service, or None when it isn't loaded."""
+    p = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def _reload(label: str, plist: Path, current: str) -> str | None:
+    """Stop a service and start it again from its LaunchAgent file. None once
+    launchctl shows it loaded from `current`, otherwise why it isn't."""
+    domain = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
+    for attempt in (["bootstrap", domain, str(plist)], ["bootstrap", domain, str(plist)],
+                    ["load", str(plist)]):
+        started = subprocess.run(["launchctl", *attempt], capture_output=True, text=True)
+        if current in (_loaded(label) or ""):
+            return None
+        time.sleep(1)
+    return started.stderr.strip() or "it isn't loaded from current afterwards"
+
+
+def repoint_services(root: Path, skip: tuple[str, ...] = ()) -> list[str]:
     """Reload each Assistant LaunchAgent whose file runs from `current` but
     whose loaded copy doesn't, such as a service you started by hand before
     turning this on. install.sh only reloads the services it manages."""
     current = str(root / "current")
-    domain = f"gui/{os.getuid()}"
     moved = []
-    agents = Path(os.environ["HOME"]) / "Library/LaunchAgents"
-    for plist in sorted([*agents.glob("com.assistant.*.plist"), *agents.glob("com.mukul.assistant-*.plist")]):
+    for plist in sorted([*_agents().glob("com.assistant.*.plist"), *_agents().glob("com.mukul.assistant-*.plist")]):
+        label = plist.stem
         try:
-            if current.encode() not in plist.read_bytes():
+            if label in skip or current.encode() not in plist.read_bytes():
                 continue
         except OSError:
             continue
-        label = plist.stem
-        loaded = subprocess.run(["launchctl", "print", f"{domain}/{label}"],
-                                capture_output=True, text=True)
-        if loaded.returncode != 0 or current in loaded.stdout:
+        loaded = _loaded(label)
+        if loaded is None or current in loaded:
             continue
-        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
-        for attempt in (["bootstrap", domain, str(plist)], ["bootstrap", domain, str(plist)],
-                        ["load", str(plist)]):
-            started = subprocess.run(["launchctl", *attempt], capture_output=True, text=True)
-            now = subprocess.run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True)
-            if now.returncode == 0 and current in now.stdout:
-                break
-            time.sleep(1)
-        else:
-            why = started.stderr.strip() or "it isn't loaded from current afterwards"
-            moved.append(f"{label} (couldn't start: {why[:200]})")
-            continue
-        moved.append(label)
+        why = _reload(label, plist, current)
+        moved.append(f"{label} (couldn't start: {why[:200]})" if why else label)
     return moved
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def reload_pulse(pid: int, wait_sec: int = PULSE_WAIT_SEC) -> str | None:
+    """Once the pulse run `pid` has ended, reload the pulse's LaunchAgent so
+    the next run starts from `current`. None when that worked, otherwise why
+    it didn't."""
+    deadline = time.monotonic() + wait_sec
+    while _alive(pid):
+        if time.monotonic() > deadline:
+            return f"the pulse run {pid} didn't end within {wait_sec}s"
+        time.sleep(1)
+    return _reload(PULSE_LABEL, _agents() / f"{PULSE_LABEL}.plist", str(app_root() / "current"))
+
+
+def _start_pulse_reload(root: Path) -> None:
+    """Start a helper, outside this pulse's process group so it outlives the
+    run, that reloads the pulse once this run ends."""
+    log = Path(os.environ["HOME"]) / ".assistant/logs/app-update-pulse-reload.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as out:
+        subprocess.Popen([sys.executable, "-I", str(root / "current/bin/app_update.py"),
+                          "--reload-pulse", str(os.getpid())],
+                         cwd=os.environ["HOME"], stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -307,11 +357,35 @@ def _short(name: str | None) -> str:
     return (name or "")[:12]
 
 
-def _move_services(root: Path, result: dict) -> None:
-    result["moved_services"] = moved = repoint_services(root)
+def _move_services(root: Path, result: dict, marker: dict, *, from_pulse: bool,
+                   plist_changed: bool = False) -> None:
+    """Move every loaded Assistant service onto `current`. From the pulse,
+    leave the pulse and the opt-in daemon alone, and start the helper that
+    reloads the pulse once this run ends."""
+    if result.get("error"):
+        return
+    result["moved_services"] = moved = repoint_services(
+        root, (PULSE_LABEL, DAEMON_LABEL) if from_pulse else ())
     stuck = [m for m in moved if "couldn't start" in m]
     if stuck:
         result["error"] = "couldn't start " + "; ".join(stuck)
+    if not from_pulse:
+        return
+    pulse = _loaded(PULSE_LABEL)
+    if pulse is None:
+        return
+    on_current = str(root / "current") in pulse
+    if on_current and not plist_changed:
+        if marker.pop("pulse_reload_ts", None) is not None:
+            _write_marker(marker)
+        return
+    if not on_current and marker.get("pulse_reload_ts") and not result.get("error"):
+        result["error"] = ("the pulse still runs from outside current after a reload; see "
+                           "~/.assistant/logs/app-update-pulse-reload.log")
+    _start_pulse_reload(root)
+    result["pulse_reload"] = "after this run"
+    marker["pulse_reload_ts"] = time.time()
+    _write_marker(marker)
 
 
 def _linked(root: Path) -> bool:
@@ -346,11 +420,6 @@ def update(block: dict, *, now: float, from_pulse: bool, opener=None, force: boo
     marker = _read_marker()
     old = target(root / "current")
     result["from_sha"] = _short(old)
-    if from_pulse and root.resolve() not in HERE.parents:
-        result.update(skipped_reason="not-set-up", error=(
-            "download updates are on, but the pulse still runs from your checkout; "
-            "run bin/app_update.py --force from your checkout once"))
-        return result
     if daemon_running():
         result.update(skipped_reason="daemon-running", error=(
             f"download updates don't support the opt-in single-process daemon; stop it for good with "
@@ -375,8 +444,8 @@ def update(block: dict, *, now: float, from_pulse: bool, opener=None, force: boo
             result["skipped_reason"] = "rolled-back"
         if old and (marker.get("installed") != old or restart_failed() or not _linked(root)):
             _install(root, result, marker, old, from_pulse)
-        if old and not from_pulse and not result.get("error"):
-            _move_services(root, result)
+        if old:
+            _move_services(root, result, marker, from_pulse=from_pulse)
         return result
     if marker.get("rejected") == _rejected_key(sha) \
             and now - marker.get("rejected_ts", 0) < REJECT_REMIND_SEC:
@@ -400,10 +469,7 @@ def update(block: dict, *, now: float, from_pulse: bool, opener=None, force: boo
     switch(root, sha)
     result["changed"] = True
     _install(root, result, marker, sha, from_pulse)
-    if not result.get("error") and from_pulse and plist_changed:
-        result["self_plist_reload_deferred"] = True
-    if not result.get("error") and not from_pulse:
-        _move_services(root, result)
+    _move_services(root, result, marker, from_pulse=from_pulse, plist_changed=plist_changed)
     if not result.get("error"):
         result["pruned"] = prune(root)
     return result
@@ -484,11 +550,16 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--force", action="store_true", help="Update now, ignoring the hourly limit; ends a rollback hold.")
     ap.add_argument("--rollback", action="store_true", help="Point current back at previous.")
+    ap.add_argument("--reload-pulse", type=int, metavar="PID", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if settings() is None:
-        print('Turn this on first: add "self_update": {"download": true} to ~/.assistant/config.json.',
-              file=sys.stderr)
+        print('Download updates are off: ~/.assistant/config.json sets "self_update": {"download": false}. '
+              "Remove that line to turn them on.", file=sys.stderr)
         return 2
+    if args.reload_pulse:
+        why = reload_pulse(args.reload_pulse)
+        print(json.dumps({"pulse_reloaded": why is None, "error": why}))
+        return 1 if why else 0
     if args.rollback:
         out = rollback()
     else:
