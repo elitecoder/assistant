@@ -383,6 +383,8 @@ def nothing_stray_before_the_click(page):
     assert page.locator(".todo-why").count() == 2 and page.locator(".todo-why:visible").count() == 0
     assert page.locator(".todo-why summary:visible").count() == 0 and page.locator("#why-source:visible").count() == 0
     assert page.evaluate("document.querySelector('.tab-panel.active details[open]')") is None
+    assert page.evaluate("[...document.querySelectorAll('.todo-why')].every(d => getComputedStyle(d).display === 'none' "
+                         "&& getComputedStyle(d.querySelector('summary')).display === 'none')"), "no box, no marker row"
     text = page.locator('.row.todo-row[data-task-id="td-1"]').inner_text()
     assert "Why?" in text and text.count("Why?") == 1, "only the button says it"
     assert "▸" not in text and "\u25b8" not in text and "function" not in text, text
