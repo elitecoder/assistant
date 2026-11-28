@@ -652,6 +652,16 @@ def test_the_ledger_says_when_the_pulse_restarts_onto_the_new_version(pulse, tmp
     assert row["evidence"] == f"downloaded first version..{NEW[:12]}; install=ran; the pulse restarts onto it after this run"
 
 
+def test_a_refused_download_says_a_newer_main_replaces_it(pulse, tmp_path, monkeypatch):
+    refused = {"attempted": True, "changed": False, "installed": False, "skipped_reason": "syntax-fail",
+               "source": "download", "from_sha": OLD[:12], "to_sha": NEW[:12], "syntax_error": "bin/app_update.py is missing"}
+    monkeypatch.setitem(sys.modules, "app_update", fake("app_update", refused, []))
+    pulse.self_update_pulse(7)
+    (row,) = [r for r in ledger(tmp_path) if r["kind"] == "self-update-syntax-fail"]
+    assert row["evidence"] == (f"refused self-update {OLD[:12]}..{NEW[:12]} (a newer main replaces it): "
+                               "bin/app_update.py is missing")
+
+
 def test_with_the_setting_off_the_pulse_uses_the_git_updater(pulse, tmp_path, monkeypatch):
     turn_off(tmp_path)
     calls = []

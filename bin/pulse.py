@@ -669,8 +669,9 @@ def self_update_pulse(pulse_idx: int) -> None:
         # self_update refused the commits before touching the working tree.
         outcome = "failed"
         kind = "self-update-syntax-fail"
+        fix = "a newer main replaces it" if result.get("source") == "download" else "pull by hand if this is wrong"
         evidence = (f"refused self-update {result.get('from_sha')}.."
-                    f"{result.get('to_sha')} (pull by hand if this is wrong): "
+                    f"{result.get('to_sha')} ({fix}): "
                     f"{result.get('syntax_error', '')}")[:300]
         key = f"self-update-syntax-fail-p{pulse_idx}"
     else:

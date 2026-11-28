@@ -596,4 +596,11 @@ CHECKS = (
         '        if false; then\n            note "reloaded $label"\n',
         "tests/test_pro_mode.py::test_the_installer_waits_for_a_service_to_stop_before_starting_it_again",
     ),
+    (
+        "a refused download doesn't say to pull by hand",
+        PULSE,
+        '        fix = "a newer main replaces it" if result.get("source") == "download" else "pull by hand if this is wrong"\n',
+        '        fix = "pull by hand if this is wrong"\n',
+        T + "test_a_refused_download_says_a_newer_main_replaces_it",
+    ),
 )
