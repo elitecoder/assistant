@@ -127,7 +127,7 @@ CHECKS = (
     (
         "a task parked after the session wasn't ready says it won't be started again",
         W,
-        '            PARKED_HOW.format(task=f"task {task}" if task else "the task") if parked else RETRY)',
+        '            (TASK_PARKED_HOW if for_task else PARKED_HOW.format(task=f"task {task}" if task else "the task"))\n            if parked else RETRY)',
         '            RETRY)',
         T + "test_a_start_that_stopped_because_the_session_was_not_ready_says_whether_the_task_was_parked",
     ),
@@ -671,8 +671,8 @@ CHECKS = (
     (
         "the trail reads as one story through the real stores",
         W,
-        "    steps = _event_steps(events, typed, alone) + _effect_steps(effects, now, claimed)",
-        "    steps = _event_steps(events, {}, alone) + _effect_steps(effects, now, ())",
+        "    steps = _event_steps(events, typed, alone, for_task) + _effect_steps(effects, now, claimed)",
+        "    steps = _event_steps(events, {}, alone, for_task) + _effect_steps(effects, now, ())",
         "tests/test_why_typing.py::test_a_start_that_answered_trust_and_typed_the_instruction_reads_as_one_step",
     ),
     (

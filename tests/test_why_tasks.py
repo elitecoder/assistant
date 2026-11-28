@@ -59,7 +59,7 @@ def trail(trace, subject="td-41"):
     telemetry.emit("task", trace, subject, "cli", state="done", prev_state="in-progress")
 
 
-STEPS = ["You sent it to an agent for a first pass. It became task td-41.",
+STEPS = ["You sent a Work queue row to an agent for a first pass. It became this task.",
          "Assistant tried to start an agent and couldn't: cmux didn't answer. It will try again by itself.",
          "Assistant started an agent on it.", "The agent reported it finished."]
 
@@ -71,12 +71,12 @@ def test_a_task_with_a_trace_of_its_own_answers_every_step_oldest_first_and_noth
     trail(own)
     got = answer(server, "td-41")
     assert got["state"] == "ok" and got["more"] == 0 and got["note"] == ""
-    assert [s["text"] for s in got["steps"]] == STEPS
-    assert [s["kind"] for s in got["steps"]] == ["task", "start_failed", "started", "task"]
+    assert [s["text"] for s in got["steps"]] == STEPS + ["Marked done."]
+    assert [s["kind"] for s in got["steps"]] == ["task", "start_failed", "started", "task", "now"]
     assert [s["at"] for s in got["steps"]] == sorted(s["at"] for s in got["steps"])
     assert set(got) == {"state", "steps", "more", "message", "left_out", "note", "footer"}
     assert "first_seen" not in {s["kind"] for s in got["steps"]}, "a task has no row that was first seen"
-    assert got == why.read(own, row=False)
+    assert got["steps"][:-1] == why.read(own, row=False, task={}, current=False)["steps"] and got["steps"][-1]["kind"] == "now"
 
 
 def test_a_task_with_no_trace_of_its_own_answers_by_the_stand_in_the_pulse_will_stamp(server, monkeypatch):
@@ -84,43 +84,55 @@ def test_a_task_with_no_trace_of_its_own_answers_by_the_stand_in_the_pulse_will_
     item = {"id": "td-41", "title": "T", "status": "open", "createdAt": "2026-11-01T00:00:00Z"}
     write_tasks(server.home, [item])
     trail(todostore.trace_of(item))
-    assert [s["text"] for s in answer(server, "td-41")["steps"]] == STEPS
+    assert [s["text"] for s in answer(server, "td-41")["steps"]] == STEPS + [why.STANDING["ask"]]
 
 
-def test_a_task_in_completed_is_answered_and_one_in_removed_is_not_found(server, monkeypatch):
+def test_a_task_in_completed_is_answered_without_a_now_line_and_one_in_removed_is_not_found(server, monkeypatch):
     go_pro(monkeypatch)
     own, gone = pointers.new_trace_id(), pointers.new_trace_id()
     write_tasks(server.home, [], completed=[{"id": "td-41", "trace": own}], removed=[{"id": "td-42", "trace": gone}])
     trail(own)
     trail(gone, "td-42")
-    assert [s["text"] for s in answer(server, "td-41")["steps"]] == STEPS
-    assert answer(server, "td-42") == why.empty("none")  # it has no card to ask from, and a removed id is unknown
+    got = answer(server, "td-41")
+    assert [s["text"] for s in got["steps"]] == STEPS and "now" not in {s["kind"] for s in got["steps"]}
+    assert answer(server, "td-42") == why.empty("none", True)  # it has no card to ask from
 
 
-@pytest.mark.parametrize("td_id", ["td-999", "td-1", "x" * 70, "a%20b", "%00", "..%2F..%2Fetc%2Fpasswd", "td-1;drop",
-                                   "td-1'--", "TD-1", "%C3%A9"])
-def test_unknown_malformed_and_nothing_recorded_ids_all_get_the_same_none_answer(server, monkeypatch, td_id):
+@pytest.mark.parametrize("td_id", ["td-999", "x" * 70, "a%20b", "%00", "..%2F..%2Fetc%2Fpasswd", "td-1'--", "TD-1", "%C3%A9"])
+def test_unknown_and_malformed_ids_all_get_the_same_none_answer_in_a_task_s_words(server, monkeypatch, td_id):
     go_pro(monkeypatch)
-    write_tasks(server.home, [{"id": "td-1", "title": "recorded nothing", "status": "open"}])  # known, no records
-    raw = ask(server, "td-1")[1]
-    assert ask(server, td_id)[:2] == (200, raw)
-    assert json.loads(raw) == why.empty("none")
+    write_tasks(server.home, [{"id": "td-1", "title": "recorded nothing", "status": "open"}])
+    got = ask(server, td_id)
+    assert got[0] == 200 and json.loads(got[1]) == why.empty("none", True)
+    assert json.loads(got[1])["message"] == "Assistant has nothing recorded about this task yet."
+    assert why.NONE_YET not in got[1], "nothing starts a record at a refresh for a task"
+
+
+def test_a_task_that_exists_always_gets_its_now_line_even_when_nothing_else_is_recorded(server, monkeypatch):
+    go_pro(monkeypatch)
+    write_tasks(server.home, [{"id": "td-1", "status": "open", "autoDispatch": True}])
+    got = answer(server, "td-1")
+    assert got["state"] == "none" and got["message"] == why.NOTHING_TASK and got["footer"] == why.FOOTER
+    assert [(s["kind"], s["text"]) for s in got["steps"]] == [("now", why.STANDING["auto"])]
+    assert got != why.empty("none", True), "a task that exists is told apart from one that doesn't"
 
 
 def test_a_malformed_id_is_answered_before_anything_is_read(server, monkeypatch):
     go_pro(monkeypatch)
     (server.home / "todo.json").write_text("{not json")  # reading it would give "unreadable"
-    assert answer(server, "x" * 70) == why.empty("none") and answer(server, "a%20b") == why.empty("none")
+    assert answer(server, "x" * 70) == why.empty("none", True) and answer(server, "a%20b") == why.empty("none", True)
     assert answer(server, "td-1") == why.empty("unreadable"), "a well-formed id does read it"
 
 
-def test_a_known_task_whose_records_say_nothing_in_a_sentence_is_the_same_none_answer(server, monkeypatch):
+def test_a_known_task_whose_records_say_nothing_in_a_sentence_has_nothing_recorded_but_still_its_now_line(server, monkeypatch):
     go_pro(monkeypatch)
     own = pointers.new_trace_id()
-    write_tasks(server.home, [{"id": "td-2", "trace": own}])
+    write_tasks(server.home, [{"id": "td-2", "trace": own, "status": "blocked", "statusReason": MARKERS[5]}])
     telemetry.emit("effect", own, "ef-" + "0" * 16, "work-queue", action="gmail.archive", outcome="done", ok=True)
-    assert why.read(own, row=False)["message"] == why.NOTHING_SINCE  # what why.read alone would have said
-    assert answer(server, "td-2") == why.empty("none")
+    assert why.read(own, row=False)["message"] == why.NOTHING_SINCE  # what the Work queue page would say
+    got = answer(server, "td-2")
+    assert got["state"] == "none" and got["message"] == why.NOTHING_TASK
+    assert [s["text"] for s in got["steps"]] == [why.STANDING["blocked"]] and MARKERS[5] not in json.dumps(got)
 
 
 def test_the_route_only_reads_and_starts_nothing(server, monkeypatch):
@@ -161,8 +173,9 @@ def test_a_store_that_cannot_be_read_answers_unreadable_and_the_server_keeps_ans
         path.chmod(0)  # a file there that can't be opened: the ledger and the feedback file skip a damaged line, not this
     got = answer(server, "td-41")
     assert got["state"] == "unreadable" and got["message"] == why.UNREADABLE and got["footer"] == why.PARTIAL_FOOTER
+    assert got["steps"][-1]["kind"] == "now", "the task's own file was read, so where it stands is still said"
     assert send(server, "GET", "/healthz")[:2] == (200, "ok")
-    assert answer(server, "td-1") == why.empty("none")
+    assert answer(server, "td-1") == why.empty("none", True)
 
 
 def test_a_task_file_that_cannot_be_read_answers_unreadable_logs_the_error_and_the_server_keeps_answering(server, monkeypatch, capsys):

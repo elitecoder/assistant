@@ -1718,6 +1718,7 @@ WHY_CSS = """
 .todo-why .why-steps { margin: 0 0 6px; padding: 0; list-style: none; }
 .todo-why .why-steps li { display: flex; gap: 10px; padding: 2px 0; }
 .todo-why .why-steps time { flex: none; width: 9.5em; font: 11px/18px var(--mono); color: var(--muted); }
+.todo-why .why-steps li[data-kind="now"] { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
 .todo-why .why-foot { font: 11px/16px var(--mono); color: var(--muted); }
 @media (max-width: 620px) { .todo-why .why-steps li { flex-direction: column; gap: 0; } .todo-why .why-steps time { width: auto; } }
 """
@@ -1748,7 +1749,8 @@ function whyFill(body, state) {
     state.steps.forEach(step => {
       const item = document.createElement('li'), time = document.createElement('time');
       time.dateTime = new Date(step.at * 1000).toISOString();
-      time.textContent = whyTime(step.at);
+      time.textContent = step.kind === 'now' ? 'Now' : whyTime(step.at);
+      item.dataset.kind = step.kind;
       item.append(time, step.text + (step.count > 1 ? ' Last time: ' + whyTime(step.last) + '.' : ''));
       list.append(item);
     });

@@ -24,7 +24,8 @@ from test_dashboard_guard_browser import (  # noqa: E402,F401 - the real server,
     browser, dashboard, never_the_real_port, server_mod, watch)
 
 WHEN = re.compile(r"^(Today|[A-Z][a-z]{2} \d{1,2},) \d{1,2}:\d{2}")
-SENT = "You sent it to an agent for a first pass. It became task td-1."
+SENT = "You sent a Work queue row to an agent for a first pass. It became this task."
+NOW_LINE = "Waiting for you. Start automatically is off, so Assistant starts it only when you select Queue to start."
 STARTED = "Assistant started an agent on it."
 DONE = "The agent reported it finished."
 
@@ -81,11 +82,13 @@ def test_selecting_why_opens_the_steps_oldest_first_and_selecting_it_again_close
     wait_filled(page)
     assert panel(page).is_visible() and button(page).get_attribute("aria-expanded") == "true"
     rows = lines_of(page)
-    assert len(rows) == 4
+    assert len(rows) == 5
     assert SENT in rows[0] and STARTED in rows[2] and DONE in rows[3]
     assert "Assistant tried to start an agent 3 times and couldn't: cmux didn't answer." in rows[1]
     assert "Last time:" in rows[1] and "Last time:" not in rows[0]
-    assert all(WHEN.match(row) for row in rows), rows
+    assert all(WHEN.match(row) for row in rows[:4]), rows
+    assert rows[4].startswith("Now") and NOW_LINE in rows[4] and not WHEN.match(rows[4])
+    assert page.locator('.todo-why[data-id="td-1"] .why-steps li').last.get_attribute("data-kind") == "now"
     foot = page.locator('.todo-why[data-id="td-1"] .why-foot').inner_text()
     assert foot == "This is everything Assistant has recorded about this item. The record stays on this Mac."
     assert panel(page, "td-2").is_hidden()
@@ -95,7 +98,7 @@ def test_selecting_why_opens_the_steps_oldest_first_and_selecting_it_again_close
     assert not panel(page).is_visible()
     button(page).click()  # and again: it opens again, shown at once from what it already knew
     wait_filled(page)
-    assert len(lines_of(page)) == 4
+    assert len(lines_of(page)) == 5
     assert not page.errors, page.errors
     page.close()
 
@@ -105,8 +108,9 @@ def test_a_task_with_nothing_recorded_says_so_and_an_unreadable_store_says_that(
     button(page, "td-2").click()
     wait_filled(page, "td-2")
     body = panel(page, "td-2").inner_text()
-    assert "Assistant has no record for this yet. It starts one at the next refresh." in body
-    assert not lines_of(page, "td-2") and "This is everything Assistant has recorded" in body
+    assert "Assistant has nothing recorded about this task yet." in body and "starts one at the next refresh" not in body
+    assert len(lines_of(page, "td-2")) == 1 and lines_of(page, "td-2")[0].startswith("Now"), "where it stands, always"
+    assert "This is everything Assistant has recorded" in body
     trail(dashboard)
     Path(telemetry._path(telemetry._DB)).write_bytes(b"\x00damaged\xff" * 80)
     button(page).click()
@@ -144,21 +148,21 @@ def test_the_panel_is_neither_closed_nor_emptied_by_the_pages_own_refresh(browse
     page.evaluate(marker)
     assert page.evaluate("refreshDashboard()") is False, "the refresh waits while a panel is open"
     assert panel(page).get_attribute("data-mark") == "same element" and panel(page).is_visible()
-    assert len(lines_of(page)) == 4
+    assert len(lines_of(page)) == 5
     # A refresh that does swap the page (the mode switch asks for one): the panel comes back open, with its steps at once.
     held = []
     page.route("**/why/td-1", lambda route: held.append(route))
     assert page.evaluate("refreshDashboard(true, true)") is True
     assert panel(page).get_attribute("data-mark") is None, "the page really was swapped"
     page.wait_for_function("document.querySelector('.todo-why[data-id=\"td-1\"]').open")
-    page.wait_for_function("document.querySelectorAll('.todo-why[data-id=\"td-1\"] .why-steps li').length === 4")
+    page.wait_for_function("document.querySelectorAll('.todo-why[data-id=\"td-1\"] .why-steps li').length === 5")
     assert held, "and it asked again meanwhile"
     assert button(page).get_attribute("aria-expanded") == "true"
     for route in held:
         route.continue_()
     page.unroute("**/why/td-1")
     wait_filled(page)
-    assert len(lines_of(page)) == 4 and panel(page).is_visible()
+    assert len(lines_of(page)) == 5 and panel(page).is_visible()
     assert not page.errors, page.errors
     page.close()
 
@@ -198,12 +202,12 @@ def test_a_request_that_fails_says_so_and_keeps_what_was_already_shown(browser, 
     button(page).click()  # close
     button(page).click()  # open: the server answers now
     wait_filled(page)
-    assert len(lines_of(page)) == 4
+    assert len(lines_of(page)) == 5
     page.route("**/why/*", lambda route: route.fulfill(status=403, body="Refused"))
     button(page).click()
     button(page).click()  # opened again with the answer it has, while the server now refuses
     page.wait_for_timeout(400)
-    assert len(lines_of(page)) == 4, "what it had stays when the next ask fails"
+    assert len(lines_of(page)) == 5, "what it had stays when the next ask fails"
     page.close()
 
 
@@ -229,7 +233,7 @@ def test_a_page_opened_as_a_local_file_still_asks_the_server_and_sends_the_token
     page.locator('[data-tab="todos"]').click()
     button(page).click()
     wait_filled(page)
-    assert len(lines_of(page)) == 4
+    assert len(lines_of(page)) == 5
     from assistant import apitoken
     assert seen == [("POST", "why/td-1", 200, apitoken.ensure())], seen
     page.close()
@@ -295,7 +299,7 @@ def test_every_line_and_block_of_the_script_this_adds_runs_in_the_scenarios_abov
     wait_filled(page)
     # Another task's panel, and a swap of the page with a panel open, and a toggle of another kind of details.
     page.evaluate("refreshDashboard(true, true)")
-    page.wait_for_function("document.querySelectorAll('.todo-why[data-id=\"td-1\"] .why-steps li').length === 4")
+    page.wait_for_function("document.querySelectorAll('.todo-why[data-id=\"td-1\"] .why-steps li').length === 5")
     page.evaluate("document.body.insertAdjacentHTML('beforeend', '<details id=\"other\"><summary>x</summary>y</details>');"
                   "document.getElementById('other').open = true")
     page.wait_for_timeout(100)
@@ -321,7 +325,7 @@ def test_every_line_and_block_of_the_script_this_adds_runs_in_the_scenarios_abov
     page.route("**/why/*", lambda route: route.fulfill(status=403, body="Refused"))
     set_open(page, True)
     page.wait_for_timeout(300)
-    assert page.evaluate("whyStates['td-1'].steps.length") == 4
+    assert page.evaluate("whyStates['td-1'].steps.length") == 5
     set_open(page, False)
     page.evaluate("delete whyStates['td-1']")
     page.unroute("**/why/*")

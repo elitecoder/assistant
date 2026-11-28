@@ -846,22 +846,24 @@ def _why_unreadable():
 
 
 def why_of_task(td_id):
-    """The answer to "Why?" on a task card (Pro mode): the steps its trace id has, from `assistant.why`.
-    A malformed id, an id the task file doesn't hold and a task nothing is recorded for all get the same "none"
-    answer, so it never says whether an id exists. Only `items` and `completed` are searched: a removed task has no card
-    to ask from. It only reads: no lock, no write, no re-render. A task has no row of its own that was first seen, so
-    there is no "first seen" step and no "already here before the record" note. Never raises."""
+    """The answer to "Why?" on a task card (Pro mode): the steps its trace id has, from `assistant.why`, and, for a
+    task that is still listed, where it stands now. A malformed id and an id the task file doesn't hold get the same
+    "none" answer. A task that exists always gets its "now" line, even when nothing else is recorded about it: the
+    request guard keeps other websites out, and the page lists every id, so there is nothing to hide. Only `items` and
+    `completed` are searched: a removed task has no card to ask from. It only reads: no lock, no write, no re-render. A
+    task has no row of its own that was first seen, so there is no "first seen" step and no "already here before the
+    record" note. Never raises."""
     try:
         from assistant import todostore, why  # noqa: PLC0415
         if not TD_ID_RE.match(td_id):
-            return why.empty("none")
+            return why.empty("none", True)
         data = json.loads(JSON_PATH.read_text())
-        found = next((i for i in [*(data.get("items") or []), *(data.get("completed") or [])]
-                      if isinstance(i, dict) and i.get("id") == td_id), None)
+        listed = [i for i in (data.get("items") or []) if isinstance(i, dict) and i.get("id") == td_id]
+        found = listed[0] if listed else next((i for i in (data.get("completed") or [])
+                                               if isinstance(i, dict) and i.get("id") == td_id), None)
         if found is None:
-            return why.empty("none")
-        answer = why.read(todostore.trace_of(found), row=False)
-        return why.empty("none") if answer["state"] == "none" else answer  # one "none", whatever the reason
+            return why.empty("none", True)
+        return why.read(todostore.trace_of(found), row=False, task=found, current=bool(listed))
     except Exception:  # noqa: BLE001 - a record that can't be read answers in words, never with an error page
         traceback.print_exc()
         return _why_unreadable()

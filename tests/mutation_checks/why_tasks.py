@@ -5,11 +5,15 @@ ROUTE = "tests/test_why_tasks.py::"
 BROWSER = "tests/test_why_tasks_browser.py::"
 DEFAULT_ROUTE = ROUTE + "test_in_the_default_mode_the_route_answers_exactly_as_an_unknown_path_does"
 DEFAULT_PAGE = ROUTE + "test_the_default_page_has_no_part_of_the_feature_whatever_the_feature_is_made_of"
-NONE_SAME = ROUTE + "test_unknown_malformed_and_nothing_recorded_ids_all_get_the_same_none_answer"
+NONE_SAME = ROUTE + "test_unknown_and_malformed_ids_all_get_the_same_none_answer_in_a_task_s_words"
+EXISTS = ROUTE + "test_a_task_that_exists_always_gets_its_now_line_even_when_nothing_else_is_recorded"
+COMPLETED = ROUTE + "test_a_task_in_completed_is_answered_without_a_now_line_and_one_in_removed_is_not_found"
+WHY = "src/assistant/why.py"
+WHY_TEST = "tests/test_why.py::"
+READ_TASK = "        return why.read(todostore.trace_of(found), row=False, task=found, current=bool(listed))\n"
 OPENS = BROWSER + "test_selecting_why_opens_the_steps_oldest_first_and_selecting_it_again_closes_them"
 SERVER = "bin/todo-server.py"
 RENDERER = "bin/render-assistant-page.py"
-ANSWER_NONE = '        return why.empty("none") if answer["state"] == "none" else answer  # one "none", whatever the reason\n'
 
 CHECKS = (
     (
@@ -49,59 +53,66 @@ CHECKS = (
         ROUTE + "test_the_request_guard_applies_exactly_as_for_another_route",
     ),
     (
-        "an id the task file doesn't hold gets the same answer as one nothing is recorded for",
+        "an id the task file doesn't hold gets the one none answer",
         SERVER,
-        '        if found is None:\n            return why.empty("none")\n',
+        '        if found is None:\n            return why.empty("none", True)\n',
         '        if found is None:\n            return why.empty("unreadable")\n',
         NONE_SAME,
     ),
     (
-        "a task nothing can be said about gets the same answer as an unknown id, not why.read's own words",
+        "a task that exists always gets its now line, even when nothing else is recorded about it",
         SERVER,
-        ANSWER_NONE,
-        "        return answer\n",
-        ROUTE + "test_a_known_task_whose_records_say_nothing_in_a_sentence_is_the_same_none_answer",
+        READ_TASK,
+        READ_TASK.replace("current=bool(listed)", "current=False"),
+        EXISTS,
+    ),
+    (
+        "a task that is already completed has no now line",
+        SERVER,
+        READ_TASK,
+        READ_TASK.replace("current=bool(listed)", "current=True"),
+        COMPLETED,
     ),
     (
         "a malformed id is answered before anything is read",
         SERVER,
-        '        if not TD_ID_RE.match(td_id):\n            return why.empty("none")\n',
-        '        if False:\n            return why.empty("none")\n',
+        '        if not TD_ID_RE.match(td_id):\n            return why.empty("none", True)\n',
+        '        if False:\n            return why.empty("none", True)\n',
         ROUTE + "test_a_malformed_id_is_answered_before_anything_is_read",
     ),
     (
         "a task that was removed has no answer",
         SERVER,
-        '*(data.get("completed") or [])]',
-        '*(data.get("completed") or []), *(data.get("removed") or [])]',
-        ROUTE + "test_a_task_in_completed_is_answered_and_one_in_removed_is_not_found",
+        'next((i for i in (data.get("completed") or [])',
+        'next((i for i in (data.get("completed") or []) + (data.get("removed") or [])',
+        COMPLETED,
     ),
     (
         "a task in completed is answered",
         SERVER,
-        'for i in [*(data.get("items") or []), *(data.get("completed") or [])]',
-        'for i in [*(data.get("items") or [])]',
-        ROUTE + "test_a_task_in_completed_is_answered_and_one_in_removed_is_not_found",
+        'next((i for i in (data.get("completed") or [])',
+        'next((i for i in []',
+        COMPLETED,
     ),
     (
         "a task has no row that was first seen, so no note says it was already here before the record began",
         SERVER,
-        "why.read(todostore.trace_of(found), row=False)",
-        "why.read(todostore.trace_of(found), row=True)",
+        "why.read(todostore.trace_of(found), row=False, task=found",
+        "why.read(todostore.trace_of(found), row=True, task=found",
         ROUTE + "test_a_task_with_a_trace_of_its_own_answers_every_step_oldest_first_and_nothing_else",
     ),
     (
         "the route takes no lock a writer waits on",
         SERVER,
-        "        data = json.loads(JSON_PATH.read_text())\n        found = next(",
-        "        with _todo_lock():\n            data = json.loads(JSON_PATH.read_text())\n        found = next(",
+        "        data = json.loads(JSON_PATH.read_text())\n        listed = [",
+        "        with _todo_lock():\n            data = json.loads(JSON_PATH.read_text())\n        listed = [",
         ROUTE + "test_the_route_only_reads_and_starts_nothing",
     ),
     (
         "the route starts no page rebuild",
         SERVER,
-        "        answer = why.read(todostore.trace_of(found), row=False)\n",
-        "        answer = why.read(todostore.trace_of(found), row=False)\n        rerender()\n",
+        READ_TASK,
+        "        rerender()\n" + READ_TASK,
         ROUTE + "test_the_route_only_reads_and_starts_nothing",
     ),
     (
@@ -128,8 +139,9 @@ CHECKS = (
     (
         "the answer holds nothing of the task: no title, detail, source, link or result",
         SERVER,
-        ANSWER_NONE,
-        ANSWER_NONE.replace("else answer", "else {**answer, \"title\": found.get(\"title\")}"),
+        READ_TASK,
+        "        return {**why.read(todostore.trace_of(found), row=False, task=found, current=bool(listed)), "
+        "\"title\": found.get(\"title\")}\n",
         ROUTE + "test_the_answer_holds_no_content_of_the_task_or_of_what_was_said_about_it",
     ),
     (
@@ -168,10 +180,73 @@ CHECKS = (
         BROWSER + "test_an_answer_that_arrives_after_the_panel_was_closed_or_the_card_removed_does_nothing",
     ),
     (
-        "each step is shown with its time",
+        "each step is shown with its time, and the last one with the word Now",
         RENDERER,
-        "      time.textContent = whyTime(step.at);\n",
+        "      time.textContent = step.kind === 'now' ? 'Now' : whyTime(step.at);\n",
         "      time.textContent = '';\n",
         OPENS,
+    ),
+    (
+        "the last step reads Now in the time column, not a time",
+        RENDERER,
+        "step.kind === 'now' ? 'Now' : whyTime(step.at)",
+        "whyTime(step.at)",
+        OPENS,
+    ),
+    (
+        "a task's creation is said in the task's own voice",
+        WHY,
+        "        if for_task:\n            if origin == \"work-queue\":\n",
+        "        if False:\n            if origin == \"work-queue\":\n",
+        WHY_TEST + "test_a_task_says_how_it_was_made_in_its_own_voice_with_no_row_it_was_made_for",
+    ),
+    (
+        "a row's creation sentences are the ones they always were",
+        WHY,
+        '"task": ("task", lambda r, typed, alone, for_task: _task(r, for_task)),',
+        '"task": ("task", lambda r, typed, alone, for_task: _task(r, True)),',
+        WHY_TEST + "test_the_creation_sentences_for_a_row_are_the_ones_they_always_were",
+    ),
+    (
+        "Ask me and Off are told apart as the card and the dispatcher tell them apart",
+        WHY,
+        '"ask" if auto is None else "off" if auto is False else "auto"',
+        '"off" if auto is None else "ask" if auto is False else "auto"',
+        WHY_TEST + "test_where_a_task_stands_now_is_one_last_step_from_its_own_fields",
+    ),
+    (
+        "the now line shows a workspace only when it is one",
+        WHY,
+        'workspace if isinstance(workspace, str) and WORKSPACE.fullmatch(workspace) else ""',
+        'workspace if isinstance(workspace, str) else ""',
+        WHY_TEST + "test_the_now_line_holds_fixed_words_and_a_workspace_id_and_nothing_a_task_says",
+    ),
+    (
+        "a task that is no longer listed has no now line",
+        WHY,
+        "    last = standing(task, now) if current else None\n",
+        "    last = standing(task, now)\n",
+        WHY_TEST + "test_read_ends_with_the_now_line_only_for_a_task_that_is_still_listed_and_never_changes_a_row_s_answer",
+    ),
+    (
+        "a task with nothing recorded does not say a record starts at the next refresh",
+        WHY,
+        "NOTHING_TASK if for_task else NONE_YET,",
+        "NONE_YET,",
+        WHY_TEST + "test_a_task_with_nothing_recorded_says_so_in_its_own_words_and_a_row_keeps_its_own",
+    ),
+    (
+        "a task whose records say nothing in a sentence says it has nothing recorded in a task's words",
+        WHY,
+        "NOTHING_TASK if for_task else NOTHING_SINCE, cut)",
+        "NOTHING_SINCE, cut)",
+        WHY_TEST + "test_a_task_with_nothing_recorded_says_so_in_its_own_words_and_a_row_keeps_its_own",
+    ),
+    (
+        "a parked task is not told to send a row it may not have",
+        WHY,
+        "(TASK_PARKED_HOW if for_task else",
+        "(TASK_PARKED_HOW if False else",
+        WHY_TEST + "test_a_parked_start_tells_a_task_how_to_run_it_again_without_a_row_it_may_not_have",
     ),
 )

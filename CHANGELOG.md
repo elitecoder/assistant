@@ -120,7 +120,12 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   keeps and the same sentences as the Work queue page, and it shows none of the
   task's title, details, source, link, or result. It records nothing and changes
   nothing a task does. The panel stays open when the page refreshes by itself,
-  and the button works on a copy of the page opened as a file. In the default
+  and the button works on a copy of the page opened as a file. Its last line,
+  **Now**, says where the task stands and what would start it (for example,
+  "Waiting for you. Start automatically is off, so Assistant starts it only when
+  you select Queue to start."), so a task that sits there and doesn't start is
+  explained even when nothing else was recorded. The sentences about how a task
+  was made now speak about the task, not about a row. In the default
   mode nothing changes: the page and the server are the same as before.
 - Find out why a row is on your Work queue, and what Assistant has done with
   it. Every Open list row, Start here item, email, row waiting for your

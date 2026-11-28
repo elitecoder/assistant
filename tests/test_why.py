@@ -993,3 +993,138 @@ def test_a_nudge_or_cleanup_for_a_task_is_never_taken_for_part_of_its_start():
     assert said == [
         "Assistant nudged the session because it looked stalled.", "Assistant typed /cleanup into the session.",
         "Assistant started an agent on it and typed the task's instruction into the new session."]
+
+
+# --- a task's own panel ------------------------------------------------------------------------------------------
+
+def made(origin, **fields):
+    return one(ev("task", NOW, "td-12", state="open", origin=origin, **fields), for_task=True)
+
+
+@pytest.mark.parametrize("origin, said", [
+    ("manual", "This task was added by hand, or by an agent running one of your skills."),
+    ("agent", "An agent, or one of Assistant's standing rules, added this task."),
+    ("goal", "Assistant's goal planner added this task."),
+    ("slack", "This task was made from a Slack message."),
+    ("gmail", "This task was made from Gmail."),
+    ("calendar", "This task was made from Calendar."),
+    ("outlook", "This task was made from Outlook."),
+    ("github", "This task was made from GitHub."),
+    ("work-queue", "You sent a Work queue row to an agent for a first pass. It became this task."),
+    (None, "This task was added by hand, or by an agent running one of your skills."),
+    ("unheard-of", "This task was added by hand, or by an agent running one of your skills."),
+])
+def test_a_task_says_how_it_was_made_in_its_own_voice_with_no_row_it_was_made_for(origin, said):
+    assert made(origin) == said
+    assert "for it" not in said and "td-12" not in said
+
+
+def test_every_origin_a_task_record_can_carry_has_its_own_true_sentence_or_shares_one_on_purpose():
+    said = {origin: made(origin) for origin in telemetry.ORIGIN}
+    assert len(said) == len(telemetry.ORIGIN) and all(said.values())
+    assert said["manual"] == why.TASK_MADE_BY["manual"]  # a hand edit, the /todo skill and an unknown source: one sentence
+    assert made("work-queue", mode="handsoff") == "You sent a Work queue row to an agent, hands-off. It became this task."
+
+
+def test_the_creation_sentences_for_a_row_are_the_ones_they_always_were():
+    assert one(ev("task", NOW, "td-12", state="open", origin="manual")) == "Task td-12 was made for it."
+    assert one(ev("task", NOW, "td-12", state="open", origin="slack")) == "Task td-12 was made for it."
+    assert one(ev("task", NOW, "td-12", state="open", origin="work-queue")) == \
+        "You sent it to an agent for a first pass. It became task td-12."
+
+
+def test_a_parked_start_tells_a_task_how_to_run_it_again_without_a_row_it_may_not_have():
+    row = one(ev("dispatch", NOW, "td-1", outcome="failed", reason="session_not_ready", workspace="workspace:1000010013"))
+    task = one(ev("dispatch", NOW, "td-1", outcome="failed", reason="session_not_ready", workspace="workspace:1000010013"),
+               for_task=True)
+    assert "send the row to an agent again." in row and task.endswith(why.TASK_PARKED_HOW)
+    assert "remove this task" in task and "if it came from the Work queue" in task
+    refused = one(ev("dispatch", NOW, "td-1", outcome="failed", reason="typing_refused", workspace="workspace:1000010013"),
+                  for_task=True)
+    assert refused.endswith('press "Queue to start" on this task on the Tasks tab of the Assistant dashboard.')
+    assert "task td-1" in one(ev("dispatch", NOW, "td-1", outcome="failed", reason="typing_refused",
+                                 workspace="workspace:1000010013"))
+
+
+def test_a_task_with_nothing_recorded_says_so_in_its_own_words_and_a_row_keeps_its_own():
+    assert why.empty("none", True)["message"] == "Assistant has nothing recorded about this task yet."
+    assert why.empty("none")["message"] == why.NONE_YET and why.empty("none", False) == why.empty("none")
+    assert why.empty("unreadable", True) == why.empty("unreadable")
+    got = why.read(TRACE, task={"id": "td-1"}, current=False)
+    assert (got["state"], got["message"], got["steps"]) == ("none", why.NOTHING_TASK, [])
+    assert why.read("not-a-trace", task={}, current=False)["message"] == why.NOTHING_TASK
+    assert why.read(TRACE)["message"] == why.NOTHING_SINCE  # a row's, as before
+
+
+# Every state a task card can show, by the fields the card (render_todos_tab), "Queue to start" (dispatch_now) and the
+# dispatcher (pick-open-todos.py) read, and what each says now.
+WS = "workspace:1000010013"
+STANDING_CASES = [
+    # (the task's fields, the key of the sentence)
+    ({"status": "open", "autoDispatch": True}, "auto"),
+    ({"status": "open", "autoDispatch": True, "dispatchedAt": None, "dispatchedWs": None}, "auto"),
+    ({"autoDispatch": True}, "auto"),  # no status: the card shows it as open
+    ({"status": "open", "autoDispatch": None}, "ask"),
+    ({"status": "open"}, "ask"),  # no setting: the card highlights Ask me
+    ({"status": "open", "autoDispatch": False}, "off"),
+    ({"status": "open", "autoDispatch": "yes"}, "auto"),  # the dispatcher treats anything but unset and false as on
+    ({"status": "open", "autoDispatch": True, "dispatchedAt": "2026-11-20T00:00:00Z", "dispatchedWs": WS}, "in_workspace"),
+    ({"status": "open", "autoDispatch": False, "dispatchedAt": "2026-11-20T00:00:00Z", "dispatchedWs": WS}, "in_workspace"),
+    ({"status": "in-progress", "autoDispatch": True, "dispatchedAt": "2026-11-20T00:00:00Z", "dispatchedWs": WS}, "in_workspace"),
+    ({"status": "in-progress", "dispatchedAt": "2026-11-20T00:00:00Z", "dispatchedWs": "?"}, "no_workspace"),
+    ({"status": "in-progress", "dispatchedAt": "2026-11-20T00:00:00Z"}, "no_workspace"),
+    ({"status": "open", "autoDispatch": True, "dispatchedAt": "2026-11-20T00:00:00Z"}, "no_workspace"),
+    ({"status": "in-progress"}, "started"),
+    ({"status": "in-progress", "autoDispatch": False}, "started"),
+    ({"status": "blocked"}, "blocked"),
+    ({"status": "blocked", "autoDispatch": True, "parkedBy": "typing_refused", "dispatchedAt": "x", "dispatchedWs": WS}, "blocked"),
+    ({"status": "stale"}, "stale"),
+    ({"status": "done"}, "done"),
+    ({"status": "deferred"}, "deferred"),
+    ({"status": "mystery"}, "unknown"),
+    ({"status": None}, "unknown"),
+    ({"status": ["x"]}, "unknown"),
+]
+
+
+@pytest.mark.parametrize("fields, key", STANDING_CASES)
+def test_where_a_task_stands_now_is_one_last_step_from_its_own_fields(fields, key):
+    step = why.standing(fields, NOW)
+    assert step == {"at": NOW, "kind": "now", "text": why.STANDING[key].format(workspace=WS)}
+    assert why.standing({**fields, "title": "T", "detail": "D", "statusReason": "R"}, NOW) == step
+
+
+def test_each_state_has_its_own_true_words_and_the_two_that_wait_for_you_say_which_setting():
+    texts = {key: why.standing(fields, NOW)["text"] for fields, key in STANDING_CASES}
+    assert len(set(texts.values())) == len(texts) == len(why.STANDING)
+    assert "Start automatically is on" in texts["auto"] and "when there is room for another session" in texts["auto"]
+    assert "set to Ask me" in texts["ask"] and "Start automatically is off" in texts["off"]
+    assert "only when you select Queue to start" in texts["ask"] and "only when you select Queue to start" in texts["off"]
+    assert texts["in_workspace"] == f"An agent was started on it in {WS} and hasn't reported back."
+    assert texts["blocked"].startswith("Marked blocked, so it needs you.")
+
+
+def test_the_now_line_holds_fixed_words_and_a_workspace_id_and_nothing_a_task_says():
+    hostile = {"status": "in-progress", "dispatchedAt": "MARKER-" + "1" * 8, "title": "MARKERTITLE", "detail": "MARKERDETAIL",
+               "statusReason": "MARKERREASON", "dispatchedWs": "workspace:1000010013\nMARKERWS", "result": "MARKERRESULT"}
+    text = why.standing(hostile, NOW)["text"]
+    assert "MARKER" not in text and text == why.STANDING["no_workspace"]
+    assert why.standing({"status": "blocked", "statusReason": "MARKERREASON"}, NOW)["text"] == why.STANDING["blocked"]
+    for kind in (None, "td-1", 5, [], ()):
+        assert why.standing(kind, NOW) is None
+
+
+def test_a_standing_step_is_timed_now_by_the_clock_it_is_given_and_by_the_real_one_without():
+    assert why.standing({}, NOW)["at"] == NOW
+    assert abs(why.standing({})["at"] - time.time()) < 60
+
+
+def test_read_ends_with_the_now_line_only_for_a_task_that_is_still_listed_and_never_changes_a_row_s_answer(monkeypatch):
+    task = {"id": "td-1", "status": "open", "autoDispatch": False}
+    with_now = why.read(TRACE, now=NOW, task=task)
+    assert with_now["steps"] == [why.standing(task, NOW)] and with_now["message"] == why.NOTHING_TASK
+    assert why.read(TRACE, now=NOW, task=task, current=False)["steps"] == []
+    assert why.read(TRACE, now=NOW) == why.read(TRACE, now=NOW, task=None) and why.read(TRACE, now=NOW)["steps"] == []
+    monkeypatch.setattr(why, "_read", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    broken = why.read(TRACE, now=NOW, task=task)
+    assert broken["state"] == "unreadable" and broken["steps"] == [why.standing(task, NOW)]

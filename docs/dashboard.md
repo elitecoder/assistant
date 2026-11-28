@@ -116,13 +116,21 @@ a Work queue row to an agent), that it was queued or marked as started, that
 Assistant tried to start an agent and couldn't (and why), that it started one,
 what it typed into the session, and what the agent reported. A task that came
 from a Work queue row also shows what happened to the row before it became a
-task. Select **Why?** again to close it. The panel stays open when the page
-refreshes by itself.
+task. The last line, marked **Now**, says where the task stands at this moment
+and what would start it: for example, that it is waiting to be started and
+Start automatically is on, that it is waiting for you because Start
+automatically is off or set to Ask me (it starts only when you select **Queue to
+start**), that an agent was started on it in a workspace and hasn't reported
+back, or that it is marked blocked and needs you. It comes from the task's own
+saved status and settings, and a task that is still listed always has it, even
+when nothing else is recorded. Select **Why?** again to close it. The panel
+stays open when the page refreshes by itself.
 
 It shows only fixed sentences, ids, and times that Assistant already keeps, the
 same ones the Work queue page's **Why?** shows. It never shows the task's title,
 details, source, link, or result, and it records nothing and changes nothing
-about the task. If nothing is recorded for a task, it says so. If a record
+about the task. If nothing else is recorded for a task, it says "Assistant has
+nothing recorded about this task yet." above the **Now** line. If a record
 can't be read, it says that instead and doesn't guess. Some things leave no
 record, so they don't appear: pressing On, Off, or Ask me, a task held back
 because your sessions were busy, and pressing **Queue to start** on a task that
