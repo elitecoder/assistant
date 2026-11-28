@@ -228,6 +228,33 @@ def test_a_service_is_started_again_only_once_its_old_copy_is_gone(au, tmp_path,
     assert [c.split()[0] for c in launchctl()].count("bootstrap") == 1
 
 
+def test_the_reload_helper_checks_again_until_the_other_pulse_run_ends(au, tmp_path, monkeypatch, launchctl):
+    loaded = tmp_path / "loaded/com.assistant.assistant-pulse"
+    agent(tmp_path, "com.assistant.assistant-pulse", f"{tmp_path}/.assistant/app/current/bin/run-pulse.py", "/old/bin/run-pulse.py")
+    loaded.write_text("\tstate = running\narguments = { /old/bin/run-pulse.py }\n")
+    waits = []
+    monkeypatch.setattr(au.time, "sleep", lambda sec: (waits.append(sec), loaded.write_text("\tstate = not running\n")))
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert au.reload_pulse(ended.pid) is None and waits[0] == 1
+    assert f"{tmp_path}/.assistant/app/current" in loaded.read_text()
+
+
+def test_a_process_owned_by_someone_else_counts_as_running(au):
+    assert au._alive(1)
+
+
+def test_a_held_version_with_no_current_link_moves_nothing(au, tmp_path, launchctl):
+    set_up(au, tmp_path)
+    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    au.rollback()
+    agent(tmp_path, "com.assistant.slack-reactor", f"{tmp_path}/.assistant/app/current/bin/r.sh", "/old/bin/r.sh")
+    (tmp_path / ".assistant/app/current").unlink()
+    result = au.maybe_update(now=9000, from_pulse=False, opener=GitHub(NEW))
+    assert result["skipped_reason"] == "rolled-back" and "moved_services" not in result
+    assert not (tmp_path / ".assistant/app/current").exists()
+
+
 def test_the_reload_command_reports_what_happened(au, tmp_path, launchctl, capsys):
     current = f"{tmp_path}/.assistant/app/current"
     agent(tmp_path, "com.assistant.assistant-pulse", f"{current}/bin/run-pulse.py", "/Users/me/dev/assistant/bin/run-pulse.py")
