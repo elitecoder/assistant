@@ -897,6 +897,37 @@ def test_the_installer_restarts_running_services_when_the_folder_behind_current_
     assert f"kickstart -k gui/{os.getuid()}/{server}" in log.read_text()
 
 
+def test_the_installer_waits_for_a_service_to_stop_before_starting_it_again(tmp_path):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    server = "com.assistant.assistant-todo-server"
+    (home / "loaded").write_text(server + "\n")
+    (home / "stopping").mkdir()
+    Path(env["ASSISTANT_TEST_LAUNCHCTL"]).write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$*" >> "$HOME/launchctl.log"\n'
+        'case "$1" in\n'
+        '  print) label="${2##*/}"\n'
+        '         if [ -f "$HOME/stopping/$label" ]; then\n'
+        '           n=$(cat "$HOME/stopping/$label"); [ "$n" -gt 0 ] || { rm "$HOME/stopping/$label"; exit 1; }\n'
+        '           echo $((n - 1)) > "$HOME/stopping/$label"; echo "\tstate = running"; exit 0\n'
+        '         fi\n'
+        '         grep -qx "$label" "$HOME/loaded" || exit 1; echo "\tstate = running" ;;\n'
+        '  bootout) label="${2##*/}"; grep -qx "$label" "$HOME/loaded" || exit 3\n'
+        '           grep -vx "$label" "$HOME/loaded" > "$HOME/loaded.new"; mv "$HOME/loaded.new" "$HOME/loaded"\n'
+        '           echo 2 > "$HOME/stopping/$label" ;;\n'
+        '  bootstrap|load) plist="$3"; [ "$1" = load ] && plist="$2"; label="$(basename "$plist" .plist)"\n'
+        '           [ -f "$HOME/stopping/$label" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }\n'
+        '           echo "$label" >> "$HOME/loaded" ;;\n'
+        '  kickstart) exit 0 ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n')
+    proc = run_installer(env)
+    assert server in (home / "loaded").read_text().split()
+    assert f"couldn't reload {server}" not in proc.stdout + proc.stderr
+
+
 def test_the_installer_restarts_the_older_named_assistant_services_when_code_changes(tmp_path):
     home = tmp_path / "home"
     (home / ".assistant").mkdir(parents=True)

@@ -370,6 +370,10 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   trailing period out, and only `http`, `https`, and `file` links are made.
 
 ### Fixed
+- When the installer reloads a service whose LaunchAgent file changed, it
+  waits for the old copy to stop before starting the new one, and warns when
+  the service still isn't loaded. Before, a service that took a moment to
+  stop, such as the Work queue, could be left unloaded after an update.
 - In Pro mode, a task Assistant made itself (its id looks like `td-auto-1a2b3c4d`) is started
   again. Before, Assistant opened a session for it, refused to type into it, parked the task and
   paused every other task's start, with a card blaming the session's name. It now types the

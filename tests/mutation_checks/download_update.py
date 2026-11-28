@@ -582,4 +582,18 @@ CHECKS = (
         '        if False:\n            evidence +=',
         T + "test_the_ledger_says_when_the_pulse_restarts_onto_the_new_version",
     ),
+    (
+        "the installer waits for a stopped service to be gone before starting it",
+        "install.sh",
+        '        for _ in {1..50}; do\n            launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break\n',
+        '        for _ in; do\n            launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break\n',
+        "tests/test_pro_mode.py::test_the_installer_waits_for_a_service_to_stop_before_starting_it_again",
+    ),
+    (
+        "the installer says only a reload that didn't work failed",
+        "install.sh",
+        '        if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then\n            note "reloaded $label"\n',
+        '        if false; then\n            note "reloaded $label"\n',
+        "tests/test_pro_mode.py::test_the_installer_waits_for_a_service_to_stop_before_starting_it_again",
+    ),
 )

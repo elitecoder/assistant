@@ -433,9 +433,19 @@ launchctl_reload() {
     fi
     if [[ $APPLY -eq 1 ]]; then
         launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+        # bootout returns before the service is gone, and bootstrap fails until it is.
+        local _
+        for _ in {1..50}; do
+            launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break
+            sleep 0.2
+        done
         launchctl bootstrap "gui/$UID" "$plist" 2>/dev/null || \
             launchctl load "$plist"
-        note "reloaded $label"
+        if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+            note "reloaded $label"
+        else
+            warn "couldn't reload $label; run launchctl bootstrap gui/\$UID $plist"
+        fi
     else
         note "would reload $label (bootout + bootstrap $plist)"
     fi
