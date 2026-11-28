@@ -299,7 +299,10 @@ def test_pro_mode_shows_why_on_a_card_with_an_id_and_not_on_one_without(tmp_path
     assert card.index("td-context-toggle") < card.index("td-why") < card.index("td-remove"), "beside the others"
     assert card.index("td-remove") < card.index("<details"), "the panel is under the buttons"
     assert "Recently completed" in page and 'data-id="td-9"' not in page, "completed rows get nothing"
-    assert "whyLoad" in page and ".todo-why" in page.split("</style>")[0]
+    inside = page[page.index('<main id="dashboard-content"'):]
+    assert "function whyLoad" in inside and ".todo-why" in inside.split("</style>")[0], "they travel with the content"
+    head = page[:page.index('<main id="dashboard-content"')]
+    assert "whyLoad" not in head and "todo-why" not in head, "and are not in the head, which a refresh doesn't swap"
 
 
 def test_the_default_page_has_no_part_of_the_feature_whatever_the_feature_is_made_of(tmp_path, monkeypatch):
@@ -322,3 +325,16 @@ def test_the_card_of_the_default_page_is_what_it_always_was(tmp_path, monkeypatc
     card = page[start:page.index("</div>\n</div>", start)]
     assert card.count("<button") == 7 and "td-dispatch" in card and "td-context-toggle" in card and "td-remove" in card
     assert "Why" not in card
+
+
+def test_the_head_of_the_page_is_the_same_in_both_modes_so_a_switch_without_a_reload_has_nothing_to_miss(tmp_path, monkeypatch):
+    default = render_page(tmp_path / "a", monkeypatch, pro=False)
+    pro = render_page(tmp_path / "b", monkeypatch, pro=True)
+    cut = '<main id="dashboard-content"'
+    assert default[:default.index(cut)].replace("/a/", "/b/") == pro[:pro.index(cut)]
+    # What the feature needs sits in the Tasks tab's own content, once, ahead of the cards.
+    todos = pro[pro.index('data-panel="todos"'):]
+    assert todos.count("<style>\n.row.todo-row .todo-why") == 1 and todos.count('id="why-source"') == 1
+    assert todos.index('id="why-source"') < todos.index('class="tool-btn td-why"')
+    assert 'type="text/plain"' in todos[todos.index('id="why-source"') - 40:todos.index('id="why-source"')], "inert"
+    assert "td-why" in todos and 'onclick="if(!window.whyToggle)' in todos

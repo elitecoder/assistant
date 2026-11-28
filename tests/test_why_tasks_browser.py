@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("playwright.sync_api")
 
-from assistant import telemetry, todostore  # noqa: E402
+from assistant import mode, telemetry, todostore  # noqa: E402
 from test_dashboard_guard_browser import (  # noqa: E402,F401 - the real server, page and browser fixtures
     browser, dashboard, never_the_real_port, server_mod, watch)
 
@@ -353,5 +354,88 @@ def test_every_line_and_block_of_the_script_this_adds_runs_in_the_scenarios_abov
     start = source.index(why_js.strip().splitlines()[0])
     missing = uncovered([e for e, _ in entries], source, start)
     assert missing == {}, missing
+    assert not page.errors, page.errors
+    page.close()
+
+
+def switch_mode(dashboard, monkeypatch, pro):
+    """Save the mode and rebuild the page file, as the dashboard server does after the mode is changed."""
+    monkeypatch.setattr(mode, "current", lambda: "pro" if pro else "default")
+    sys.modules["renderer_guard_browser"].render()
+    page = dashboard.home / ".claude/assistant-dashboard.html"
+    dashboard.local.write_text(page.read_text().replace("127.0.0.1:9876", f"127.0.0.1:{dashboard.port}"))
+
+
+def opened_in_default_then_switched(browser, dashboard, monkeypatch):
+    """The reviewers' sequence: load in default mode, save Pro, and swap the content as "Turn Pro mode on" does."""
+    trail(dashboard)
+    switch_mode(dashboard, monkeypatch, pro=False)
+    page = open_page(browser, dashboard)
+    assert page.locator(".td-why").count() == 0 and page.locator("#why-source").count() == 0
+    switch_mode(dashboard, monkeypatch, pro=True)
+    assert page.evaluate("refreshDashboard(true, true)") is True
+    return page
+
+
+def nothing_stray_before_the_click(page):
+    assert page.locator(".td-why").count() == 2, "the Pro cards arrived"
+    assert page.evaluate("typeof whyToggle") == "undefined", "the script has not been needed yet"
+    assert page.locator(".todo-why").count() == 2 and page.locator(".todo-why:visible").count() == 0
+    assert page.locator(".todo-why summary:visible").count() == 0 and page.locator("#why-source:visible").count() == 0
+    assert page.evaluate("document.querySelector('.tab-panel.active details[open]')") is None
+    text = page.locator('.row.todo-row[data-task-id="td-1"]').inner_text()
+    assert "Why?" in text and text.count("Why?") == 1, "only the button says it"
+    assert "▸" not in text and "\u25b8" not in text and "function" not in text, text
+    assert page.evaluate("refreshDashboard()") is True, "the page's own refresh is not paused"
+
+
+def test_a_page_loaded_in_default_mode_and_switched_to_pro_shows_nothing_stray_and_one_click_opens_the_panel(browser, dashboard, monkeypatch):
+    page = opened_in_default_then_switched(browser, dashboard, monkeypatch)
+    nothing_stray_before_the_click(page)
+    button(page).click()
+    wait_filled(page)
+    assert panel(page).is_visible() and button(page).get_attribute("aria-expanded") == "true"
+    assert len(lines_of(page)) == 5 and SENT in lines_of(page)[0]
+    assert page.evaluate("refreshDashboard()") is False, "now that a panel is open the refresh waits, as it always did"
+    button(page).click()
+    page.wait_for_function("!document.querySelector('.todo-why[data-id=\"td-1\"]').open")
+    assert not page.errors, page.errors
+    page.close()
+
+
+def test_the_same_by_keyboard_one_enter_opens_the_panel(browser, dashboard, monkeypatch):
+    page = opened_in_default_then_switched(browser, dashboard, monkeypatch)
+    nothing_stray_before_the_click(page)
+    button(page).focus()
+    page.keyboard.press("Enter")
+    wait_filled(page)
+    assert panel(page).is_visible() and len(lines_of(page)) == 5
+    assert page.evaluate("document.activeElement.matches('.td-why')")
+    assert not page.errors, page.errors
+    page.close()
+
+
+def test_a_page_loaded_in_default_mode_and_switched_after_a_reload_of_its_content_by_the_refresh_works_too(browser, dashboard, monkeypatch):
+    """The mode changed from the command line or another tab: the page's own 15-second refresh brings the new cards."""
+    trail(dashboard)
+    switch_mode(dashboard, monkeypatch, pro=False)
+    page = open_page(browser, dashboard)
+    switch_mode(dashboard, monkeypatch, pro=True)
+    page.evaluate("refreshDashboard(true, true)")
+    button(page, "td-2").click()
+    wait_filled(page, "td-2")
+    assert panel(page, "td-2").is_visible() and not panel(page).is_visible()
+    page.close()
+
+
+def test_switching_back_to_default_while_a_page_is_open_leaves_no_button_and_no_error(browser, dashboard, monkeypatch):
+    trail(dashboard)
+    page = open_page(browser, dashboard)
+    button(page).click()
+    wait_filled(page)
+    switch_mode(dashboard, monkeypatch, pro=False)
+    assert page.evaluate("refreshDashboard(true, true)") is True
+    assert page.locator(".td-why").count() == 0 and page.locator(".todo-why").count() == 0
+    assert page.locator("#why-source").count() == 0
     assert not page.errors, page.errors
     page.close()

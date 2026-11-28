@@ -1705,7 +1705,15 @@ def render_workspaces_tab():
     return f'{backoff_html}<div class="ws-list">{"".join(html_rows)}</div>', len(rows)
 
 
-# Pro mode's "Why?" on a task card. The panel is a `details` so the page's own refresh already leaves it open (it skips
+# Pro mode's "Why?" on a task card. Its style and script travel inside the Tasks tab's own content, never in the page's
+# head, because the page's refresh swaps that content and nothing else: a page loaded in default mode and then switched
+# to Pro gets the cards, and so gets these too. A `<style>` in swapped content applies; a `<script>` doesn't run, so the
+# source is kept in an inert element and each button's own `onclick` (which does run) puts it on the page the first time
+# one is selected. The head of the page is the same in both modes.
+WHY_ONCLICK = ("if(!window.whyToggle){const s=document.createElement('script');"
+               "s.textContent=document.getElementById('why-source').textContent;document.head.append(s)}"
+               "whyToggle(this)")
+# The panel is a `details` so the page's own refresh already leaves it open (it skips
 # the swap while one is open, and reopens the ones that were open after a swap); the button opens and closes it.
 WHY_PANEL = ('<details class="todo-why" data-id="{id}" data-context-key="why-{id}"><summary>Why?</summary>'
              '<div class="why-body" role="region" aria-label="What Assistant did with this task"></div></details>')
@@ -1779,12 +1787,10 @@ document.addEventListener('toggle', event => {
     .setAttribute('aria-expanded', String(panel.open));
   if (panel.open) whyLoad(panel.dataset.id);
 }, true);
-document.addEventListener('click', event => {
-  const button = event.target.closest('.td-why');
-  if (!button) return;
+function whyToggle(button) {
   const panel = document.querySelector(`.todo-why[data-id="${CSS.escape(button.dataset.id)}"]`);
   panel.open = !panel.open;
-});
+}
 """
 
 
@@ -1869,7 +1875,7 @@ def render_todos_tab(world):
                 n_active = " active" if ad_state == "null" else ""
                 # Pro mode: what Assistant did with the task, in plain sentences (the script and styles that run it
                 # are added to the page in Pro mode only, so the default page is the same as it always was).
-                why_button = (f'  <button class="tool-btn td-why" data-id="{e(td_id)}" aria-expanded="false" '
+                why_button = (f'  <button class="tool-btn td-why" data-id="{e(td_id)}" aria-expanded="false" onclick="{WHY_ONCLICK}" '
                               f'title="See what Assistant did with this task">Why?</button>') if pro else ""
                 tools_html = (
                     f'<div class="todo-tools">'
@@ -1931,7 +1937,9 @@ def render_todos_tab(world):
   <h2>Recently completed <span class="count">10 newest</span></h2>
   <div class="feed">{''.join(rows)}</div>
 </div>""")
-    return _dispatch_cap_notice() + "".join(sections), p0_p1
+    why_assets = (f'<style>{WHY_CSS}</style><script type="text/plain" id="why-source">{WHY_JS}</script>'
+                  if mode.is_pro() else "")
+    return _dispatch_cap_notice() + why_assets + "".join(sections), p0_p1
 
 
 # Held at the cap; paused because the pulse couldn't see which sessions are busy; paused because it couldn't write
@@ -4863,10 +4871,6 @@ If the TODO was deferred/blocked/done, it will be reopened.`)) return;
 }
 document.addEventListener('click', handleTodoToolsClick);
 """
-
-    if pro:  # the default page carries no part of this
-        css += WHY_CSS
-        js += WHY_JS
 
     body = f"""<!doctype html>
 <html lang="en"><head>
