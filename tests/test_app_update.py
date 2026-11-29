@@ -653,8 +653,8 @@ def test_in_a_downloaded_copy_trimming_opens_the_saved_lessons(curator_in_copy, 
     for target in ("assistant", "strategist"):
         monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", target])
         curator.main()
-    assert opened == [["true", str(tmp_path / ".assistant/lessons/assistant.md")],
-                      ["true", str(tmp_path / ".assistant/lessons/strategist.md")]]
+    assert opened == [["true", str(tmp_path / ".assistant/saved-lessons/assistant.md")],
+                      ["true", str(tmp_path / ".assistant/saved-lessons/strategist.md")]]
 
 
 def test_the_lessons_tool_in_a_checkout_writes_as_before(au, tmp_path):
@@ -679,7 +679,7 @@ def test_in_a_downloaded_copy_observer_and_strategist_lessons_are_saved_outside_
         monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", target, "--slug", f"keep-{target}",
                                           "--trigger", "When X", "--rule", f"Do {target} Y."])
         assert curator.main() == 0
-        saved = tmp_path / f".assistant/lessons/{target}.md"
+        saved = tmp_path / f".assistant/saved-lessons/{target}.md"
         assert f"wrote lesson: keep-{target} → {saved}" in capsys.readouterr().out
         (lesson,) = curator.iter_lessons(saved.read_text())
         assert (lesson["slug"], lesson["trigger"], lesson["rule"]) == (f"keep-{target}", "When X", f"Do {target} Y.")
@@ -688,7 +688,7 @@ def test_in_a_downloaded_copy_observer_and_strategist_lessons_are_saved_outside_
     curator.main()
     out = capsys.readouterr().out
     assert f"[assistant] {copy / 'prompts/observer-batch-prompt.md'}" in out
-    assert f"[assistant] {tmp_path / '.assistant/lessons/assistant.md'}" in out and "keep-assistant" in out
+    assert f"[assistant] {tmp_path / '.assistant/saved-lessons/assistant.md'}" in out and "keep-assistant" in out
 
 
 def test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name(curator_in_copy, tmp_path, monkeypatch):
@@ -698,7 +698,7 @@ def test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name(c
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant", "--slug", shipped,
                                       "--rule", "Do Y."])
     assert curator.main() == 2
-    assert not (tmp_path / ".assistant/lessons/assistant.md").exists()
+    assert not (tmp_path / ".assistant/saved-lessons/assistant.md").exists()
 
 
 def test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_cant(curator_in_copy, tmp_path, monkeypatch):
@@ -714,7 +714,7 @@ def test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_ca
     assert curator.main() == 2 and prompt.read_text() == before
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", "mine"])
     assert curator.main() == 0
-    assert list(curator.iter_lessons((tmp_path / ".assistant/lessons/assistant.md").read_text())) == []
+    assert list(curator.iter_lessons((tmp_path / ".assistant/saved-lessons/assistant.md").read_text())) == []
 
 
 def test_the_slack_session_finds_the_lessons_tool_next_to_itself():
@@ -1333,7 +1333,7 @@ def test_saved_lessons_join_the_end_of_the_prompts_lessons(tmp_path, monkeypatch
     monkeypatch.setenv("HOME", str(tmp_path))
     prompt = "# P\n\n## Lessons\n\n<!-- lesson: a, scope: general, added: 2026-01-01 -->\nA.\n\n## After\n\nZ\n"
     assert local_lessons.added_to(prompt, "assistant") == prompt
-    saved = tmp_path / ".assistant/lessons/assistant.md"
+    saved = tmp_path / ".assistant/saved-lessons/assistant.md"
     saved.parent.mkdir(parents=True)
     saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n")
     assert local_lessons.added_to(prompt, "assistant") == prompt
@@ -1395,7 +1395,7 @@ def test_a_lesson_saved_in_a_downloaded_copy_reaches_the_observer_after_two_upda
 
 def test_a_saved_strategist_lesson_reaches_the_strategist(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    saved = tmp_path / ".assistant/lessons/strategist.md"
+    saved = tmp_path / ".assistant/saved-lessons/strategist.md"
     saved.parent.mkdir(parents=True)
     saved.write_text("## Lessons\n\n<!-- lesson: draft-well, scope: general, added: 2026-01-02 -->\nDraft well.\n")
     strategist = load("strategist_lessons_mod", REPO / "bin/strategist.py")

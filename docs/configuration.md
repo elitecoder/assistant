@@ -115,7 +115,7 @@ To update from a fork, add `"repo": "owner/name"`.
 While it's on, which is every install that doesn't turn it off:
 
 - Lessons for the Observer and the Strategist are saved to
-  `~/.assistant/lessons/assistant.md` and `strategist.md`, which updates never
+  `~/.assistant/saved-lessons/assistant.md` and `strategist.md`, which updates never
   touch, and each prompt reads them after its own lessons. `list` shows both,
   and `rm` removes only saved ones; remove a lesson that ships in the prompt
   from your checkout. Assistant repo lessons are refused, because they're

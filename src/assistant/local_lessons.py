@@ -1,7 +1,7 @@
 """Lessons saved while Assistant runs from a downloaded copy.
 
 Download updates replace that copy, so the lessons tool saves Observer and
-Strategist lessons to ~/.assistant/lessons/<target>.md instead, and each
+Strategist lessons to ~/.assistant/saved-lessons/<target>.md instead, and each
 prompt reads them after the lessons that ship with Assistant.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ LESSON = re.compile(r"^<!--\s*lesson:", re.MULTILINE)
 
 
 def path(target: str) -> Path:
-    return Path(os.environ["HOME"]) / ".assistant" / "lessons" / f"{target}.md"
+    return Path(os.environ["HOME"]) / ".assistant" / "saved-lessons" / f"{target}.md"
 
 
 def added_to(prompt: str, target: str) -> str:

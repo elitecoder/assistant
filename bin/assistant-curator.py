@@ -142,7 +142,7 @@ TARGETS = {
     },
 }
 DEFAULT_TARGET = "claude"
-# Stores a downloaded copy saves to ~/.assistant/lessons, which updates never
+# Stores a downloaded copy saves to ~/.assistant/saved-lessons, which updates never
 # touch; the prompt that reads each one adds those lessons to its own.
 SAVED_TARGETS = ("assistant", "strategist")
 APP_ROOT = HOME / ".assistant" / "app"

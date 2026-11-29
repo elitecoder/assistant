@@ -132,7 +132,7 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   changed or added in `current`, such as edits through `~/.claude/skills` or
   the operating guide, into the new version, and stays on the old one while
   main changes the same file. While it's on, the lessons tool saves Observer
-  and Strategist lessons to `~/.assistant/lessons/`, which updates never touch,
+  and Strategist lessons to `~/.assistant/saved-lessons/`, which updates never touch,
   and their prompts read them from there; it refuses Assistant repo lessons;
   semantic memory search uses word matching; and the Slack reactor reinstalls
   its npm packages after each update, and fails to start then when you're

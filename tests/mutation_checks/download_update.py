@@ -750,4 +750,11 @@ CHECKS = (
         "    return [path]\n",
         T + "test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_cant",
     ),
+    (
+        "saved lessons live where the installer doesn't clear old lessons",
+        "src/assistant/local_lessons.py",
+        '    return Path(os.environ["HOME"]) / ".assistant" / "saved-lessons" / f"{target}.md"\n',
+        '    return Path(os.environ["HOME"]) / ".assistant" / "lessons" / f"{target}.md"\n',
+        "tests/test_pro_mode.py::test_the_installer_keeps_lessons_saved_from_a_downloaded_copy",
+    ),
 )

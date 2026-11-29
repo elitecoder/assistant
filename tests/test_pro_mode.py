@@ -23,7 +23,7 @@ from test_pulse import fixture_home, load_pulse as load_pulse_at
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
-from assistant import mode  # noqa: E402
+from assistant import local_lessons, mode  # noqa: E402
 
 pytestmark = pytest.mark.real_mode
 
@@ -895,6 +895,20 @@ def test_the_installer_restarts_running_services_when_the_folder_behind_current_
     (app / "current").symlink_to("b")
     run_installer(env, repo=app / "current")
     assert f"kickstart -k gui/{os.getuid()}/{server}" in log.read_text()
+
+
+def test_the_installer_keeps_lessons_saved_from_a_downloaded_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    monkeypatch.setenv("HOME", str(home))
+    saved = [local_lessons.path(target) for target in ("assistant", "strategist")]
+    for path in saved:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n")
+    run_installer(env)
+    for path in saved:
+        assert path.read_text() == "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
 
 
 def test_the_installer_waits_for_a_service_to_stop_before_starting_it_again(tmp_path):
