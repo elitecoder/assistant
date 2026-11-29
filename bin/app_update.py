@@ -166,7 +166,7 @@ def files(tree: Path) -> dict[str, str]:
             path = Path(folder) / name
             rel = path.relative_to(tree).as_posix()
             if rel == MANIFEST or rel in GENERATED_FILES or name in GENERATED_FILES \
-                    or path.suffix in (".pyc", ".pyo") or path.is_symlink():
+                    or path.suffix in (".pyc", ".pyo", ".swp") or path.is_symlink():
                 continue
             out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return out
@@ -182,17 +182,19 @@ def manifest(slug: str, sha: str, root: Path, opener=None) -> dict[str, str]:
     return json.loads(path.read_text())
 
 
-def carry_edits(old: Path, new: Path, unpacked: dict[str, str]) -> tuple[list[str], list[str]]:
+def carry_edits(old: Path, new: Path, old_unpacked: dict[str, str],
+                new_unpacked: dict[str, str]) -> tuple[list[str], list[str]]:
     """Copy each file changed or added in `old` since it was unpacked into
     `new`, so edits made through ~/.claude links into `current` survive the
-    switch. A file `new` also changes is a conflict. Returns (carried,
-    conflicts), and copies nothing when there's a conflict."""
-    fresh = files(new)
+    switch. A file whose unpacked copy differs between the two versions is a
+    conflict. Returns (carried, conflicts), and copies nothing when there's a
+    conflict."""
+    now = files(new)
     carry, conflicts = [], []
     for rel, digest in files(old).items():
-        if digest in (unpacked.get(rel), fresh.get(rel)):
+        if digest in (old_unpacked.get(rel), now.get(rel)):
             continue
-        (carry if fresh.get(rel) == unpacked.get(rel) else conflicts).append(rel)
+        (carry if new_unpacked.get(rel) == old_unpacked.get(rel) else conflicts).append(rel)
     if conflicts:
         return [], sorted(conflicts)
     for rel in carry:
@@ -204,7 +206,7 @@ def carry_edits(old: Path, new: Path, unpacked: dict[str, str]) -> tuple[list[st
 def _edits_conflict(conflicts: list[str], stays: str) -> str:
     return (f"your edits to {', '.join(conflicts)} in ~/.assistant/app/current conflict with changes in "
             f"{stays}; copy them into your checkout, then delete those files from current, and the "
-            f"next run puts that version's copy back")[:500]
+            f"next update, or app_update.py --force, puts that version's copy back")[:500]
 
 
 def check_tree(tree: Path) -> tuple[bool, str]:
@@ -531,12 +533,12 @@ def update(block: dict, *, now: float, from_pulse: bool, opener=None, force: boo
         return result
     if old and (root / old).is_dir():
         try:
-            unpacked = manifest(slug, old, root, opener)
+            unpacked = manifest(slug, old, root, opener), manifest(slug, sha, root, opener)
         except Exception as exc:  # noqa: BLE001 — a failed download is reported, never raised
             result.update(skipped_reason="fetch-failed",
                           error=f"could not download {old[:12]} to find your edits: {exc}"[:500])
             return result
-        carried, conflicts = carry_edits(root / old, tree, unpacked)
+        carried, conflicts = carry_edits(root / old, tree, *unpacked)
         if conflicts:
             result.update(skipped_reason="local-edits", error=_edits_conflict(conflicts, f"main {sha[:12]}"))
             return result
@@ -611,10 +613,11 @@ def _rollback(from_pulse: bool) -> dict:
     if not cur or not prev or not (root / prev).is_dir():
         return {"rolled_back": False, "error": f"there's no previous version in {root}"}
     try:
-        unpacked = manifest(repo_slug(settings() or {}), cur, root)
+        slug = repo_slug(settings() or {})
+        unpacked = manifest(slug, cur, root), manifest(slug, prev, root)
     except Exception as exc:  # noqa: BLE001 — a failed download is reported, never raised
         return {"rolled_back": False, "error": f"could not download {cur[:12]} to find your edits: {exc}"[:500]}
-    carried, conflicts = carry_edits(root / cur, root / prev, unpacked)
+    carried, conflicts = carry_edits(root / cur, root / prev, *unpacked)
     if conflicts:
         return {"rolled_back": False, "error": _edits_conflict(conflicts, f"previous {prev[:12]}")}
     _point(root / "previous", cur)

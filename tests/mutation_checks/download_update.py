@@ -620,7 +620,7 @@ CHECKS = (
     (
         "an update copies edits in current into the new version",
         AU,
-        "        carried, conflicts = carry_edits(root / old, tree, unpacked)\n",
+        "        carried, conflicts = carry_edits(root / old, tree, *unpacked)\n",
         "        carried, conflicts = [], []\n",
         T + "test_edits_and_added_files_in_current_move_to_each_new_version",
     ),
@@ -634,7 +634,7 @@ CHECKS = (
     (
         "an edit main also changed is a conflict, not a copy",
         AU,
-        "        (carry if fresh.get(rel) == unpacked.get(rel) else conflicts).append(rel)\n",
+        "        (carry if new_unpacked.get(rel) == old_unpacked.get(rel) else conflicts).append(rel)\n",
         "        carry.append(rel)\n",
         T + "test_an_edit_to_a_file_main_also_changed_holds_the_update_and_copies_nothing",
     ),
@@ -655,8 +655,8 @@ CHECKS = (
     (
         "generated single files aren't carried",
         AU,
-        "            if rel == MANIFEST or rel in GENERATED_FILES or name in GENERATED_FILES \\\n",
-        "            if rel == MANIFEST \\\n",
+        "                    or path.suffix in (\".pyc\", \".pyo\", \".swp\") or path.is_symlink():\n",
+        "                    or path.suffix in (\".pyc\", \".pyo\") or path.is_symlink():\n",
         T + "test_edits_and_added_files_in_current_move_to_each_new_version",
     ),
     (
@@ -676,7 +676,7 @@ CHECKS = (
     (
         "a rollback copies edits in current into previous",
         AU,
-        "    carried, conflicts = carry_edits(root / cur, root / prev, unpacked)\n",
+        "    carried, conflicts = carry_edits(root / cur, root / prev, *unpacked)\n",
         "    carried, conflicts = [], []\n",
         T + "test_a_rollback_keeps_edits_made_in_current",
     ),
@@ -739,7 +739,7 @@ CHECKS = (
     (
         "a saved lesson can't reuse a shipped lesson's name",
         "bin/assistant-curator.py",
-        "    for L in iter_lessons(\"\".join(read_store(p) for p in _stores(args.target))):\n",
+        "    for L in (L for p in _stores(args.target) for L in iter_lessons(read_store(p))):\n",
         "    for L in iter_lessons(text):\n",
         T + "test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name",
     ),
@@ -756,5 +756,26 @@ CHECKS = (
         '    return Path(os.environ["HOME"]) / ".assistant" / "saved-lessons" / f"{target}.md"\n',
         '    return Path(os.environ["HOME"]) / ".assistant" / "lessons" / f"{target}.md"\n',
         "tests/test_pro_mode.py::test_the_installer_keeps_lessons_saved_from_a_downloaded_copy",
+    ),
+    (
+        "an edit already carried into a version doesn't count as main's change",
+        AU,
+        "        (carry if new_unpacked.get(rel) == old_unpacked.get(rel) else conflicts).append(rel)\n",
+        "        (carry if now.get(rel) == old_unpacked.get(rel) else conflicts).append(rel)\n",
+        T + "test_a_rollback_after_editing_a_file_twice_keeps_the_newest_edit",
+    ),
+    (
+        "the duplicate check reads the saved lessons",
+        "bin/assistant-curator.py",
+        "    for L in (L for p in _stores(args.target) for L in iter_lessons(read_store(p))):\n",
+        "    for L in iter_lessons(\"\".join(read_store(p) for p in _stores(args.target))):\n",
+        T + "test_in_a_downloaded_copy_a_saved_lessons_name_cant_be_reused",
+    ),
+    (
+        "the audit reads the saved lessons",
+        "bin/assistant-curator.py",
+        "        for L in (L for path in _stores(name, targets) for L in iter_lessons(read_store(path))):\n",
+        "        for L in iter_lessons(read_store(targets[name][\"path\"])):\n",
+        T + "test_the_audit_finds_a_misfiled_saved_lesson",
     ),
 )

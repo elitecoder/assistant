@@ -701,6 +701,26 @@ def test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name(c
     assert not (tmp_path / ".assistant/saved-lessons/assistant.md").exists()
 
 
+def test_in_a_downloaded_copy_a_saved_lessons_name_cant_be_reused(curator_in_copy, tmp_path, monkeypatch):
+    curator, copy = curator_in_copy
+    copy_with_lessons(copy)
+    argv = ["assistant-curator.py", "write", "--target", "assistant", "--slug", "mine", "--rule", "Do Y."]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert curator.main() == 0
+    assert curator.main() == 2
+    assert [L["slug"] for L in curator.iter_lessons((tmp_path / ".assistant/saved-lessons/assistant.md").read_text())] == ["mine"]
+
+
+def test_the_audit_finds_a_misfiled_saved_lesson(curator_in_copy, tmp_path):
+    curator, copy = curator_in_copy
+    copy_with_lessons(copy)
+    saved = tmp_path / ".assistant/saved-lessons/assistant.md"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("## Lessons\n\n<!-- lesson: squirrel-thing, scope: squirrel, added: 2026-01-01 -->\nDo Z.\n")
+    assert [(m["slug"], m["current_target"], m["suggested_target"]) for m in curator.find_misrouted()] == [
+        ("squirrel-thing", "assistant", "ffp")]
+
+
 def test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_cant(curator_in_copy, tmp_path, monkeypatch):
     curator, copy = curator_in_copy
     copy_with_lessons(copy)
@@ -1230,7 +1250,7 @@ def test_edits_and_added_files_in_current_move_to_each_new_version(au, tmp_path)
     (current / "docs/guide.md").write_text("my guide\n")
     (current / "skills/lesson/notes.md").write_text("my notes\n")
     for generated in ("bin/__pycache__/ok.cpython-313.pyc", "slack-reactor/package-lock.json",
-                      "slack-reactor/node_modules/x/index.js", "docs/.DS_Store"):
+                      "slack-reactor/node_modules/x/index.js", "docs/.DS_Store", "docs/.guide.md.swp"):
         (current / generated).parent.mkdir(parents=True, exist_ok=True)
         (current / generated).write_text("generated\n")
     upstream = {"docs/guide.md": "guide\n", "skills/lesson/SKILL.md": "skill v2\n"}
@@ -1243,7 +1263,7 @@ def test_edits_and_added_files_in_current_move_to_each_new_version(au, tmp_path)
     assert (current / "docs/guide.md").read_text() == "my guide\n"
     assert (current / "skills/lesson/notes.md").read_text() == "my notes\n"
     assert (current / "skills/lesson/SKILL.md").read_text() == "skill v2\n"
-    for generated in ("bin/__pycache__", "slack-reactor", "docs/.DS_Store"):
+    for generated in ("bin/__pycache__", "slack-reactor", "docs/.DS_Store", "docs/.guide.md.swp"):
         assert not (current / generated).exists(), generated
 
 
@@ -1296,6 +1316,28 @@ def test_a_rollback_keeps_edits_made_in_current(au, tmp_path):
     result = au.rollback()
     assert result["rolled_back"] and result["carried_edits"] == ["docs/guide.md"]
     assert os.readlink(current) == OLD and (current / "docs/guide.md").read_text() == "my guide\n"
+
+
+def test_a_rollback_after_editing_a_file_twice_keeps_the_newest_edit(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    (current / "docs/guide.md").write_text("first edit\n")
+    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide\n"})}))
+    (current / "docs/guide.md").write_text("second edit\n")
+    result = au.rollback()
+    assert result["rolled_back"] and result["carried_edits"] == ["docs/guide.md"]
+    assert os.readlink(current) == OLD and (current / "docs/guide.md").read_text() == "second edit\n"
+
+
+def test_going_back_to_a_held_version_keeps_the_newest_edit(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    gh = GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide\n"})})
+    au.maybe_update(now=5000, opener=gh)
+    (current / "docs/guide.md").write_text("first edit\n")
+    assert au.rollback()["rolled_back"]
+    (current / "docs/guide.md").write_text("second edit\n")
+    result = au.maybe_update(now=9000, force=True, from_pulse=False, opener=gh)
+    assert result["changed"] and result["ended_hold"] == NEW[:12] and result["carried_edits"] == ["docs/guide.md"]
+    assert os.readlink(current) == NEW and (current / "docs/guide.md").read_text() == "second edit\n"
 
 
 def test_a_rollback_that_would_drop_an_edit_is_refused(au, tmp_path):

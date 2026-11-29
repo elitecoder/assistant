@@ -283,8 +283,7 @@ def find_misrouted(targets: dict | None = None) -> list[dict]:
     targets = targets or TARGETS
     out: list[dict] = []
     for name in SESSION_TARGETS & set(targets):
-        text = "".join(read_store(path) for path in _stores(name, targets))
-        for L in iter_lessons(text):
+        for L in (L for path in _stores(name, targets) for L in iter_lessons(read_store(path))):
             home = SCOPE_HOME.get(L["scope"])
             if home and home != name and home in targets:
                 out.append({
@@ -377,7 +376,7 @@ def cmd_write(args) -> int:
                               f"after its own lessons.\n\n")
 
     # Reject a slug already in any of this target's stores.
-    for L in iter_lessons("".join(read_store(p) for p in _stores(args.target))):
+    for L in (L for p in _stores(args.target) for L in iter_lessons(read_store(p))):
         if L["slug"] == slug:
             print(f"ERROR: lesson slug {slug!r} already exists.", file=sys.stderr)
             return 2
