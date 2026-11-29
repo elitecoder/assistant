@@ -1705,6 +1705,95 @@ def render_workspaces_tab():
     return f'{backoff_html}<div class="ws-list">{"".join(html_rows)}</div>', len(rows)
 
 
+# Pro mode's "Why?" on a task card. Its style and script travel inside the Tasks tab's own content, never in the page's
+# head, because the page's refresh swaps that content and nothing else: a page loaded in default mode and then switched
+# to Pro gets the cards, and so gets these too. A `<style>` in swapped content applies; a `<script>` doesn't run, so the
+# source is kept in an inert element and each button's own `onclick` (which does run) puts it on the page the first time
+# one is selected. The head of the page is the same in both modes.
+WHY_ONCLICK = ("if(!window.whyToggle){const s=document.createElement('script');"
+               "s.textContent=document.getElementById('why-source').textContent;document.head.append(s)}"
+               "whyToggle(this)")
+# The panel is a `details` so the page's own refresh already leaves it open (it skips
+# the swap while one is open, and reopens the ones that were open after a swap); the button opens and closes it.
+WHY_PANEL = ('<details class="todo-why" data-id="{id}" data-context-key="why-{id}"><summary>Why?</summary>'
+             '<div class="why-body" role="region" aria-label="What Assistant did with this task"></div></details>')
+WHY_CSS = """
+.row.todo-row .todo-why { margin-top: 8px; }
+.row.todo-row .todo-why:not([open]) { display: none; }
+.row.todo-row .todo-why > summary { display: none; }
+.todo-why .why-body { padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font: 13px/1.5 var(--sans); color: var(--text-2); }
+.todo-why .why-body p { margin: 0 0 6px; }
+.todo-why .why-steps { margin: 0 0 6px; padding: 0; list-style: none; }
+.todo-why .why-steps li { display: flex; gap: 10px; padding: 2px 0; }
+.todo-why .why-steps time { flex: none; width: 9.5em; font: 11px/18px var(--mono); color: var(--muted); }
+.todo-why .why-steps li[data-kind="now"] { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
+.todo-why .why-foot { font: 11px/16px var(--mono); color: var(--muted); }
+@media (max-width: 620px) { .todo-why .why-steps li { flex-direction: column; gap: 0; } .todo-why .why-steps time { width: auto; } }
+"""
+WHY_JS = r"""
+// "Why?" on a task card (Pro mode). The answer is kept by task id, so a page swap that reopens the panel shows it at
+// once and then asks again.
+const whyStates = {};
+function whyTime(sec) {
+  const d = new Date(sec * 1000);
+  const t = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  return (d.toDateString() === new Date().toDateString() ? 'Today'
+    : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ',') + ' ' + t;
+}
+function whyFill(body, state) {
+  body.textContent = '';
+  const add = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.textContent = text;
+    body.append(el);
+    return el;
+  };
+  if (!state) { add('p', 'Loading'); return; }
+  if (state.failed) { add('p', 'Assistant couldn\u2019t load this. Close it and try again.'); return; }
+  if (state.message) add('p', state.message);
+  if (state.steps.length) {
+    const list = add('ol', '', 'why-steps');
+    state.steps.forEach(step => {
+      const item = document.createElement('li'), time = document.createElement('time');
+      time.dateTime = new Date(step.at * 1000).toISOString();
+      time.textContent = step.kind === 'now' ? 'Now' : whyTime(step.at);
+      item.dataset.kind = step.kind;
+      item.append(time, step.text + (step.count > 1 ? ' Last time: ' + whyTime(step.last) + '.' : ''));
+      list.append(item);
+    });
+  }
+  if (state.left_out) add('p', state.left_out);
+  if (state.note) add('p', state.note);
+  add('p', state.footer, 'why-foot');
+}
+async function whyLoad(id) {
+  const panel = () => document.querySelector(`.todo-why[data-id="${CSS.escape(id)}"]`);
+  whyFill(panel().querySelector('.why-body'), whyStates[id]);
+  try {
+    const response = await assistantPost(serverUrl('/why/' + encodeURIComponent(id)), {});
+    if (!response.ok) throw new Error('refused');
+    whyStates[id] = await response.json();
+  } catch (error) {
+    whyStates[id] = whyStates[id] || {failed: true};
+  }
+  const live = panel();  // the page may have been swapped while this was away
+  if (live && live.open) whyFill(live.querySelector('.why-body'), whyStates[id]);
+}
+document.addEventListener('toggle', event => {
+  const panel = event.target;
+  if (!panel.matches('details.todo-why')) return;
+  document.querySelector(`.td-why[data-id="${CSS.escape(panel.dataset.id)}"]`)
+    .setAttribute('aria-expanded', String(panel.open));
+  if (panel.open) whyLoad(panel.dataset.id);
+}, true);
+function whyToggle(button) {
+  const panel = document.querySelector(`.todo-why[data-id="${CSS.escape(button.dataset.id)}"]`);
+  panel.open = !panel.open;
+}
+"""
+
+
 def render_todos_tab(world):
     # Read TODO state DIRECTLY from assistant-todo.json, not through the
     # world.json snapshot. world-scanner refreshes world.json every 30s, so
@@ -1740,6 +1829,7 @@ def render_todos_tab(world):
 
     p0_p1 = len(by_pri["P0"]) + len(by_pri["P1"])
     sections = []
+    has_why = False  # whether any card carries the Pro "Why?" button
     for label, prios in [("P0 / P1 — top", ["P0", "P1"]), ("P2 / P3 — backlog", ["P2", "P3"]), ("P4 — someday", ["P4"])]:
         bucket = []
         for pr in prios:
@@ -1784,6 +1874,11 @@ def render_todos_tab(world):
                 t_active = " active" if ad_state == "true" else ""
                 f_active = " active" if ad_state == "false" else ""
                 n_active = " active" if ad_state == "null" else ""
+                # Pro mode: what Assistant did with the task, in plain sentences (the script and styles that run it
+                # are added to the page in Pro mode only, so the default page is the same as it always was).
+                has_why = has_why or pro
+                why_button = (f'  <button class="tool-btn td-why" data-id="{e(td_id)}" aria-expanded="false" onclick="{WHY_ONCLICK}" '
+                              f'title="See what Assistant did with this task">Why?</button>') if pro else ""
                 tools_html = (
                     f'<div class="todo-tools">'
                     f'  <span class="tool-label">Start automatically:</span>'
@@ -1797,6 +1892,7 @@ def render_todos_tab(world):
                     f'  <button class="tool-btn td-context-toggle" data-id="{e(td_id)}" title="Add details to this task">'
                     f'    Add details'
                     f'  </button>'
+                    f'{why_button}'
                     f'  <button class="tool-btn td-remove" data-id="{e(td_id)}" title="Remove this TODO (soft-delete: moved to removed[] in the JSON)">'
                     f'    remove'
                     f'  </button>'
@@ -1805,6 +1901,7 @@ def render_todos_tab(world):
                     f'  <textarea class="td-context-text" data-id="{e(td_id)}" rows="3" placeholder="Add a note. It will be saved with your name and the date."></textarea>'
                     f'  <button class="tool-btn td-context-save" data-id="{e(td_id)}">Save note</button>'
                     f'</div>'
+                    + (WHY_PANEL.format(id=e(td_id)) if pro else "")
                 )
             else:
                 tools_html = ""
@@ -1842,7 +1939,9 @@ def render_todos_tab(world):
   <h2>Recently completed <span class="count">10 newest</span></h2>
   <div class="feed">{''.join(rows)}</div>
 </div>""")
-    return _dispatch_cap_notice() + "".join(sections), p0_p1
+    why_assets = (f'<style>{WHY_CSS}</style><script type="text/plain" id="why-source">{WHY_JS}</script>'
+                  if has_why else "")
+    return _dispatch_cap_notice() + why_assets + "".join(sections), p0_p1
 
 
 # Held at the cap; paused because the pulse couldn't see which sessions are busy; paused because it couldn't write

@@ -39,6 +39,7 @@ CUT_FOOTER = "Only the newest records were read, so older steps may be missing. 
 NONE_YET = "Assistant has no record for this yet. It starts one at the next refresh."
 NOTHING_SINCE = "Nothing has been recorded about this since Assistant started keeping this record."
 UNREADABLE = "Assistant can't read its record right now. Nothing is lost; try again in a minute."
+NOTHING_TASK = "Assistant has nothing recorded about this task yet."
 BEFORE_RECORDS = ("This row was already here when Assistant started keeping this record, so earlier steps "
                   "aren't shown.")
 
@@ -89,6 +90,32 @@ TASK_SAYS = {"done": "The agent reported it finished.", "blocked": "The agent re
 MADE_BY = {"manual": ("Task {task} was made for it.", "A task was made for it."),
            "goal": ("Assistant's goal planner made task {task} for it.", "Assistant's goal planner made a task for it."),
            "agent": ("An agent made task {task} for it.", "An agent made a task for it.")}
+# The same, said for a task (the Tasks tab's "Why?"), where "it" is the task itself and there is no row it was made for.
+# `manual` and `agent` can't be told apart from other things that write the same origin (a hand edit, a skill; a policy,
+# an agent), so each sentence is true of all of them.
+TASK_MADE_BY = {"manual": "This task was added by hand, or by an agent running one of your skills.",
+                "goal": "Assistant's goal planner added this task.",
+                "agent": "An agent, or one of Assistant's standing rules, added this task.",
+                "slack": "This task was made from a Slack message."}
+TASK_FROM_SOURCE = "This task was made from {source}."
+TASK_SENT = ("You sent a Work queue row to an agent for a first pass. It became this task.",
+             "You sent a Work queue row to an agent, hands-off. It became this task.")
+TASK_PARKED_HOW = ("The task is marked as started and Assistant won't start it again by itself. To run it again, "
+                   "remove this task on the Tasks tab of the Assistant dashboard and add it again; if it came from "
+                   "the Work queue, send the row to an agent again.")
+# Where a task stands now, from its own saved fields (`standing`). Fixed words only: a status or a note is never shown.
+STANDING = {"auto": ("Waiting to be started. Start automatically is on, so Assistant starts it at one of its checks, "
+                     "when there is room for another session."),
+            "ask": ("Waiting for you. Start automatically is set to Ask me, so Assistant starts it only when you "
+                    "select Queue to start."),
+            "off": ("Waiting for you. Start automatically is off, so Assistant starts it only when you select Queue "
+                    "to start."),
+            "in_workspace": "An agent was started on it in {workspace} and hasn't reported back.",
+            "no_workspace": "Marked as started, with no workspace recorded for it, and it hasn't reported back.",
+            "started": "Marked as started, and it hasn't reported back.",
+            "blocked": "Marked blocked, so it needs you. Selecting Queue to start turns it back into an open task.",
+            "stale": "Marked stale.", "done": "Marked done.", "deferred": "Put off.",
+            "unknown": "Its status isn't one Assistant recognises."}
 CHECKS = {"pr-merged": "Assistant checked the result: the pull request is merged.",
           "pr-closed": "Assistant checked the result: the pull request is merged or closed.",
           "you-commented": ("Assistant checked the result: you commented on or reviewed the pull request after the "
@@ -172,11 +199,17 @@ def _verdict(fields: dict) -> str:
     return text
 
 
-def _task(record: dict) -> str | None:
+def _task(record: dict, for_task: bool = False) -> str | None:
     fields, task = record["fields"], record["subject"] if TASK_ID.fullmatch(record["subject"] or "") else ""
     state = fields.get("state")
     if state == "open" and not fields.get("prev_state"):
         origin = fields.get("origin")
+        if for_task:
+            if origin == "work-queue":
+                return TASK_SENT[fields.get("mode") == "handsoff"]
+            if origin in SOURCES and origin != "slack":
+                return TASK_FROM_SOURCE.format(source=SOURCES[origin])
+            return TASK_MADE_BY.get(origin, TASK_MADE_BY["manual"])
         if origin != "work-queue":
             with_id, without = MADE_BY.get(origin, MADE_BY["manual"])
             return with_id.format(task=task) if task else without
@@ -189,7 +222,7 @@ def _task(record: dict) -> str | None:
     return TASK_SAYS.get(state)
 
 
-def _dispatch(record: dict, typed=None, alone: bool = False) -> str | None:
+def _dispatch(record: dict, typed=None, alone: bool = False, for_task: bool = False) -> str | None:
     """`typed` is the typings the ledger holds for this start, by source (see `_pair_typings`): a start that typed the
     task's instruction says so in the same sentence, and says it once whether the ledger or the start's own record is
     the one that couldn't tell whether it arrived."""
@@ -212,13 +245,15 @@ def _dispatch(record: dict, typed=None, alone: bool = False) -> str | None:
         task = record["subject"] if TASK_ID.fullmatch(record["subject"] or "") else ""
         said, retry = REFUSED[reason]
         if parked:
-            return said + " " + BLOCKED_HOW.format(task=f"task {task}" if task else "the task")
+            return said + " " + BLOCKED_HOW.format(
+                task="this task" if for_task else f"task {task}" if task else "the task")
         return OPENED_NOT_TYPED if reason == "typing_refused" and alone else retry
     if reason == "session_not_ready":  # parked only when the task was stamped, which the record shows as a workspace
         parked = WORKSPACE.fullmatch(fields.get("workspace") or "") is not None
         task = record["subject"] if TASK_ID.fullmatch(record["subject"] or "") else ""
         return f"{STARTING}: the agent session wasn't ready for it. " + (
-            PARKED_HOW.format(task=f"task {task}" if task else "the task") if parked else RETRY)
+            (TASK_PARKED_HOW if for_task else PARKED_HOW.format(task=f"task {task}" if task else "the task"))
+            if parked else RETRY)
     return START_FAILED.get(reason, f"{STARTING}.")
 
 
@@ -230,16 +265,16 @@ def _check(fields: dict) -> str | None:
     return f"Assistant ran a check on the result ({shown})." if shown else None
 
 
-EVENT_TEXT = {"triage_verdict": ("sorted", lambda r, typed, alone: _verdict(r["fields"])),
-              "task": ("task", lambda r, typed, alone: _task(r)),
-              "dispatch": ("started", lambda r, typed, alone: _dispatch(r, typed, alone)),
-              "check": ("check", lambda r, typed, alone: _check(r["fields"]))}
+EVENT_TEXT = {"triage_verdict": ("sorted", lambda r, typed, alone, for_task: _verdict(r["fields"])),
+              "task": ("task", lambda r, typed, alone, for_task: _task(r, for_task)),
+              "dispatch": ("started", lambda r, typed, alone, for_task: _dispatch(r, typed, alone, for_task)),
+              "check": ("check", lambda r, typed, alone, for_task: _check(r["fields"]))}
 # The telemetry copies of what the other two records hold (`effect`, `feedback`) have no entry above, so they say
 # nothing: the ledger and the feedback record are the ones read.
 JUST_AFTER = 10  # an `in-progress` this soon after a start is the start itself, already said
 
 
-def _event_steps(events: list, typed=None, alone=()) -> list:
+def _event_steps(events: list, typed=None, alone=(), for_task: bool = False) -> list:
     """`typed` is {index in `events` of a dispatch record: the typings paired with that start, by source}."""
     typed = typed or {}
     steps, started = [], []
@@ -248,7 +283,7 @@ def _event_steps(events: list, typed=None, alone=()) -> list:
         if kind == "dispatch":
             started.append(record["ts"])
         kind_word, make = EVENT_TEXT.get(kind, (None, None))
-        text = make(record, typed.get(index), index in alone) if make else None
+        text = make(record, typed.get(index), index in alone, for_task) if make else None
         if kind == "task" and record["fields"].get("state") == "in-progress" and any(
                 0 <= record["ts"] - t <= JUST_AFTER for t in started):
             continue
@@ -460,7 +495,7 @@ def _collapse(steps: list, cuts=None) -> list:
     return [{k: v for k, v in step.items() if k != "store"} for step in out]
 
 
-def steps_of(events=(), effects=(), feedback=(), first=None, now=None, source="", cuts=None) -> list:
+def steps_of(events=(), effects=(), feedback=(), first=None, now=None, source="", cuts=None, for_task=False) -> list:
     """The steps, oldest first, from telemetry records, ledger effects, feedback records and the time the row was first
     seen. A step with a time that can't be one (not a number, or more than a day ahead) is left out. Never raises on a
     record it doesn't know."""
@@ -470,7 +505,7 @@ def steps_of(events=(), effects=(), feedback=(), first=None, now=None, source=""
     effects = [e for e in effects if isinstance(e, dict)]
     feedback = [r for r in feedback if isinstance(r, dict)]
     typed, claimed, alone = _pair_typings(events, effects)
-    steps = _event_steps(events, typed, alone) + _effect_steps(effects, now, claimed)
+    steps = _event_steps(events, typed, alone, for_task) + _effect_steps(effects, now, claimed)
     made = [r["ts"] for r in events if r.get("kind") == "task" and r["fields"].get("state") == "open"
             and not r["fields"].get("prev_state") and r["fields"].get("origin") == "work-queue"]
     steps += _feedback_steps(feedback, made, effects)
@@ -494,19 +529,49 @@ def answer(state: str, steps=(), more: int = 0, before: bool = False, message: s
             "footer": PARTIAL_FOOTER if not complete else CUT_FOOTER if floor else FOOTER}
 
 
-def empty(state: str) -> dict:
-    """An answer with nothing in it: "none" (no record for this yet) or "unreadable"."""
-    return answer(state, message=UNREADABLE if state == "unreadable" else NONE_YET, complete=state != "unreadable")
+def empty(state: str, for_task: bool = False) -> dict:
+    """An answer with nothing in it: "none" (no record for this yet) or "unreadable". `for_task` says "none" the way a
+    task's panel does: nothing starts a record at a refresh for a task."""
+    return answer(state, message=UNREADABLE if state == "unreadable" else NOTHING_TASK if for_task else NONE_YET,
+                  complete=state != "unreadable")
 
 
-def read(trace: str, first=None, now=None, row: bool = True) -> dict:
+def standing(task, now=None) -> dict | None:
+    """Where a task stands now, as one last step, from its own saved fields: its status, its Start automatically
+    setting (as the card and the dispatcher read it: unset is Ask me, false is off, anything else is on) and its
+    started-in-a-workspace stamp. Never from the task's words (a title, a detail, why it is blocked) and never from a
+    guess about what will happen next. None for something that isn't a task."""
+    if not isinstance(task, dict):
+        return None
+    status = task.get("status", "open")
+    stamped = bool(task.get("dispatchedAt"))
+    workspace = task.get("dispatchedWs")
+    workspace = workspace if isinstance(workspace, str) and WORKSPACE.fullmatch(workspace) else ""
+    auto = task.get("autoDispatch")
+    if status in ("open", "in-progress") and stamped:
+        key = "in_workspace" if workspace else "no_workspace"
+    elif status == "in-progress":
+        key = "started"
+    elif status == "open":
+        key = "ask" if auto is None else "off" if auto is False else "auto"
+    else:
+        key = status if status in ("blocked", "stale", "done", "deferred") else "unknown"
+    text = STANDING[key].format(workspace=workspace)
+    return {"at": round(time.time() if now is None else float(now), 3), "kind": "now", "text": text}
+
+
+def read(trace: str, first=None, now=None, row: bool = True, task=None, current: bool = True) -> dict:
     """Everything recorded about the piece of work with this trace id, as an answer. `first` is when it was first seen
     (`work_queue.traces.first_seen`); with none, and `row` true, the answer says the row was here before the record
-    began (`row` is False for a result with no row to speak of). Never raises."""
+    began (`row` is False for a result with no row to speak of). `task` is the task itself, as the task file holds it:
+    with it the sentences are a task's (no row to have been made for), and, when `current`, the answer ends with where
+    the task stands now (`standing`; a task that is already completed has no "now"). Never raises."""
     try:
-        return _read(trace, first, now, row)
+        found = _read(trace, first, now, row, task is not None)
     except Exception:  # noqa: BLE001 - reading never breaks the page; what could not be read is said so
-        return empty("unreadable")
+        found = empty("unreadable")
+    last = standing(task, now) if current else None
+    return {**found, "steps": [*found["steps"], last]} if last else found
 
 
 def _gather(trace: str) -> tuple:
@@ -547,19 +612,19 @@ def _gather(trace: str) -> tuple:
     return events, effects, feedback, cuts, unreadable
 
 
-def _read(trace: str, first, now, row: bool) -> dict:
+def _read(trace: str, first, now, row: bool, for_task: bool = False) -> dict:
     from assistant.pointers import is_trace_id
     if not is_trace_id(trace):
-        return empty("none")
+        return empty("none", for_task)
     events, effects, feedback, cuts, unreadable = _gather(trace)
     cut = bool(cuts)
     first = first if type(first) in (int, float) and first > 0 else None
-    steps = steps_of(events, effects, feedback, first, now, _source(events, feedback), cuts)
+    steps = steps_of(events, effects, feedback, first, now, _source(events, feedback), cuts, for_task)
     more = max(0, len(steps) - SHOWN)
     shown = steps[-SHOWN:]
     before = first is None and row
     if unreadable:
         return answer("unreadable", shown, more, before, UNREADABLE, cut, False)
     if not shown:
-        return answer("none", (), 0, before, NOTHING_SINCE, cut)
+        return answer("none", (), 0, before, NOTHING_TASK if for_task else NOTHING_SINCE, cut)
     return answer("ok", shown, more, before, "", cut)
