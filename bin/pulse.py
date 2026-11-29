@@ -86,7 +86,7 @@ DOWNLOADED_COPY = (HOME / ".assistant" / "app").resolve()
 SRC = REPO / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-from assistant import logcap, mode, model_tiers, redact, transcript_slice  # noqa: E402
+from assistant import local_lessons, logcap, mode, model_tiers, redact, transcript_slice  # noqa: E402
 
 # Pro mode's ledger is loaded only when Pro mode needs it, and the default mode types through the gate's own keys:
 # the default mode never depends on `session_effects`, `effects` or `pointers` loading (see assistant.session_gate).
@@ -645,6 +645,8 @@ def self_update_pulse(pulse_idx: int) -> None:
             evidence += "; pulse-plist reload deferred"
         if result.get("pulse_reload"):
             evidence += "; the pulse restarts onto it after this run"
+        if result.get("carried_edits"):
+            evidence += f"; kept your edits to {', '.join(result['carried_edits'])}"[:200]
         key = f"self-update-{result.get('to_sha', pulse_idx)}"
     elif reason in ("dirty", "ahead"):
         # Operator has local state we won't clobber — surface it, don't fail.
@@ -1547,7 +1549,7 @@ def call_observer_batch(ctxs: list[dict], pulse_idx: int,
     stderr_path = run_dir / "stderr.txt"
     meta_path = run_dir / "meta.json"
 
-    base = OBSERVER_BATCH_PROMPT.read_text()
+    base = local_lessons.added_to(OBSERVER_BATCH_PROMPT.read_text(), "assistant")
     runtime_ctxs = []
     for original in ctxs:
         ctx = dict(original)

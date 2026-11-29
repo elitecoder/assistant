@@ -35,6 +35,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from assistant import local_lessons  # noqa: E402
+
 HOME = Path(os.environ["HOME"])
 SECTION_HEADING = "## Lessons"
 
@@ -138,6 +142,10 @@ TARGETS = {
     },
 }
 DEFAULT_TARGET = "claude"
+# Stores a downloaded copy saves to ~/.assistant/lessons, which updates never
+# touch; the prompt that reads each one adds those lessons to its own.
+SAVED_TARGETS = ("assistant", "strategist")
+APP_ROOT = HOME / ".assistant" / "app"
 
 
 def today():
@@ -275,7 +283,7 @@ def find_misrouted(targets: dict | None = None) -> list[dict]:
     targets = targets or TARGETS
     out: list[dict] = []
     for name in SESSION_TARGETS & set(targets):
-        text = read_store(targets[name]["path"])
+        text = "".join(read_store(path) for path in _stores(name, targets))
         for L in iter_lessons(text):
             home = SCOPE_HOME.get(L["scope"])
             if home and home != name and home in targets:
@@ -306,13 +314,23 @@ def cmd_audit(args) -> int:
     return 0
 
 
-APP_ROOT = HOME / ".assistant" / "app"
-
-
-def _downloaded_copy_refusal(name: str) -> str | None:
-    """Why a lesson can't go into the `name` store, when that store is inside a
-    copy that download updates replace; None otherwise."""
+def _store(name: str) -> Path:
+    """The file `write` and `trim` change for the `name` lessons."""
     path = TARGETS[name]["path"]
+    if name in SAVED_TARGETS and _downloaded_copy_refusal(name, path):
+        return local_lessons.path(name)
+    return path
+
+
+def _stores(name: str, targets: dict | None = None) -> list[Path]:
+    """Every file that holds `name` lessons."""
+    path = (targets or TARGETS)[name]["path"]
+    return [path, local_lessons.path(name)] if name in SAVED_TARGETS else [path]
+
+
+def _downloaded_copy_refusal(name: str, path: Path) -> str | None:
+    """Why the `name` lessons in `path` can't change, when `path` is inside a
+    copy that download updates replace; None otherwise."""
     if APP_ROOT.resolve() not in path.resolve().parents:
         return None
     return (f"ERROR: Assistant runs from a downloaded copy ({path.parent}), which the next update "
@@ -322,7 +340,8 @@ def _downloaded_copy_refusal(name: str) -> str | None:
 
 def cmd_write(args) -> int:
     tgt = TARGETS[args.target]
-    refusal = _downloaded_copy_refusal(args.target)
+    path = _store(args.target)
+    refusal = _downloaded_copy_refusal(args.target, path)
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
@@ -347,12 +366,18 @@ def cmd_write(args) -> int:
         print(f"ERROR: --added must be YYYY-MM-DD, got {added!r}", file=sys.stderr)
         return 2
 
-    tgt["path"].parent.mkdir(parents=True, exist_ok=True)
-    text = read_store(tgt["path"])
-    text = ensure_section(text, tgt.get("blurb"), tgt.get("preamble"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = read_store(path)
+    if path == tgt["path"]:
+        text = ensure_section(text, tgt.get("blurb"), tgt.get("preamble"))
+    else:
+        text = ensure_section(text, preamble=f"# Saved {args.target} lessons\n\n"
+                              f"Saved from a downloaded copy of Assistant, which updates replace. "
+                              f"The prompt in {tgt['path'].name} reads these "
+                              f"after its own lessons.\n\n")
 
-    # Reject duplicate slug.
-    for L in iter_lessons(text):
+    # Reject a slug already in any of this target's stores.
+    for L in iter_lessons("".join(read_store(p) for p in _stores(args.target))):
         if L["slug"] == slug:
             print(f"ERROR: lesson slug {slug!r} already exists.", file=sys.stderr)
             return 2
@@ -368,8 +393,8 @@ def cmd_write(args) -> int:
     before = text[:insert_at]
     gap = "" if before.endswith("\n\n") else ("\n" if before.endswith("\n") else "\n\n")
     new_text = before + gap + block + text[insert_at:]
-    write_store(tgt["path"], new_text)
-    print(f"wrote lesson: {slug} → {tgt['path']}")
+    write_store(path, new_text)
+    print(f"wrote lesson: {slug} → {path}")
     # Sync to the cross-machine memory repo. Only CLAUDE.md lessons are mirrored
     # there (the 'assistant' target lives in the Observer prompt, not CLAUDE.md).
     if args.target == "claude":
@@ -460,14 +485,13 @@ def cmd_list(args) -> int:
     # List across both stores (or just one if --target given).
     names = [args.target] if args.target else list(TARGETS)
     total = 0
-    for name in names:
-        text = read_store(TARGETS[name]["path"])
-        lessons = list(iter_lessons(text))
+    for name, path in ((name, path) for name in names for path in _stores(name)):
+        lessons = list(iter_lessons(read_store(path)))
         if args.scope:
             lessons = [L for L in lessons if L["scope"] == args.scope]
         if not lessons:
             continue
-        print(f"[{name}] {TARGETS[name]['path']}")
+        print(f"[{name}] {path}")
         for L in lessons:
             print(f"  [{L['scope']:14}] {L['slug']:50} {L['added']}")
             first_line = (L["trigger"] or L["rule"]).split("\n", 1)[0]
@@ -483,13 +507,12 @@ def cmd_list(args) -> int:
 def cmd_rm(args) -> int:
     # Search both stores; remove from whichever holds the slug.
     names = [args.target] if args.target else list(TARGETS)
-    for name in names:
-        path = TARGETS[name]["path"]
+    for name, path in ((name, path) for name in names for path in _stores(name)):
         text = read_store(path)
         match = next((L for L in iter_lessons(text) if L["slug"] == args.slug), None)
         if match is None:
             continue
-        refusal = _downloaded_copy_refusal(name)
+        refusal = _downloaded_copy_refusal(name, path)
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
@@ -504,11 +527,11 @@ def cmd_rm(args) -> int:
 
 def cmd_trim(args) -> int:
     """Open the chosen store in $EDITOR. The user is the trim mechanism."""
-    refusal = _downloaded_copy_refusal(args.target)
+    path = _store(args.target)
+    refusal = _downloaded_copy_refusal(args.target, path)
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
-    path = TARGETS[args.target]["path"]
     editor = os.environ.get("EDITOR", "vi")
     print(f"opening {path} in {editor}...")
     print(f"(go to '{SECTION_HEADING}' section. Delete blocks you don't want anymore.)")

@@ -2,6 +2,7 @@
 {"self_update": {"download": false}} is in config.json."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -613,10 +614,12 @@ def curator_in_copy(au, tmp_path, monkeypatch):
     return curator, copy
 
 
-def test_the_lessons_tool_refuses_to_write_into_a_downloaded_copy(curator_in_copy, tmp_path, monkeypatch):
+def test_the_lessons_tool_refuses_to_write_assistant_repo_lessons_into_a_downloaded_copy(
+        curator_in_copy, tmp_path, monkeypatch):
     curator, copy = curator_in_copy
     for target in ("assistant", "strategist", "assistant-repo"):
-        assert "downloaded copy" in curator._downloaded_copy_refusal(target), target
+        assert "downloaded copy" in curator._downloaded_copy_refusal(target, curator.TARGETS[target]["path"]), target
+    assert curator._store("assistant-repo") == copy / ".claude/rules/assistant-lessons.md"
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant-repo", "--rule", "Do Y"])
     assert curator.main() == 2
     assert not (copy / ".claude").exists()
@@ -638,13 +641,80 @@ def test_the_lessons_tool_refuses_to_remove_a_lesson_from_a_downloaded_copy(cura
 def test_the_lessons_tool_refuses_to_open_a_downloaded_copy_store_for_trimming(curator_in_copy, monkeypatch):
     curator, _ = curator_in_copy
     monkeypatch.setattr(curator.os, "execvp", lambda *a: pytest.fail("opened an editor"))
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", "assistant"])
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", "assistant-repo"])
     assert curator.main() == 2
+
+
+def test_in_a_downloaded_copy_trimming_opens_the_saved_lessons(curator_in_copy, tmp_path, monkeypatch):
+    curator, _ = curator_in_copy
+    opened = []
+    monkeypatch.setattr(curator.os, "execvp", lambda editor, argv: opened.append(argv))
+    monkeypatch.setenv("EDITOR", "true")
+    for target in ("assistant", "strategist"):
+        monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", target])
+        curator.main()
+    assert opened == [["true", str(tmp_path / ".assistant/lessons/assistant.md")],
+                      ["true", str(tmp_path / ".assistant/lessons/strategist.md")]]
 
 
 def test_the_lessons_tool_in_a_checkout_writes_as_before(au, tmp_path):
     curator = load("curator_in_checkout", REPO / "bin/assistant-curator.py")
-    assert curator._downloaded_copy_refusal("assistant-repo") is None
+    for target in ("assistant", "strategist", "assistant-repo"):
+        assert curator._downloaded_copy_refusal(target, curator.TARGETS[target]["path"]) is None
+        assert curator._store(target) == REPO / curator.TARGETS[target]["path"].relative_to(REPO)
+
+
+def copy_with_lessons(copy: Path) -> None:
+    for rel in ("prompts/observer-batch-prompt.md", "prompts/strategist-draft-prompt.md"):
+        (copy / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, copy / rel)
+
+
+def test_in_a_downloaded_copy_observer_and_strategist_lessons_are_saved_outside_it(
+        curator_in_copy, tmp_path, monkeypatch, capsys):
+    curator, copy = curator_in_copy
+    copy_with_lessons(copy)
+    before = {p: p.read_text() for p in copy.rglob("*.md")}
+    for target in ("assistant", "strategist"):
+        monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", target, "--slug", f"keep-{target}",
+                                          "--trigger", "When X", "--rule", f"Do {target} Y."])
+        assert curator.main() == 0
+        saved = tmp_path / f".assistant/lessons/{target}.md"
+        assert f"wrote lesson: keep-{target} → {saved}" in capsys.readouterr().out
+        (lesson,) = curator.iter_lessons(saved.read_text())
+        assert (lesson["slug"], lesson["trigger"], lesson["rule"]) == (f"keep-{target}", "When X", f"Do {target} Y.")
+    assert {p: p.read_text() for p in copy.rglob("*.md")} == before
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "list", "--target", "assistant"])
+    curator.main()
+    out = capsys.readouterr().out
+    assert f"[assistant] {copy / 'prompts/observer-batch-prompt.md'}" in out
+    assert f"[assistant] {tmp_path / '.assistant/lessons/assistant.md'}" in out and "keep-assistant" in out
+
+
+def test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name(curator_in_copy, tmp_path, monkeypatch):
+    curator, copy = curator_in_copy
+    copy_with_lessons(copy)
+    shipped = next(curator.iter_lessons((copy / "prompts/observer-batch-prompt.md").read_text()))["slug"]
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant", "--slug", shipped,
+                                      "--rule", "Do Y."])
+    assert curator.main() == 2
+    assert not (tmp_path / ".assistant/lessons/assistant.md").exists()
+
+
+def test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_cant(curator_in_copy, tmp_path, monkeypatch):
+    curator, copy = curator_in_copy
+    copy_with_lessons(copy)
+    prompt = copy / "prompts/observer-batch-prompt.md"
+    shipped = next(curator.iter_lessons(prompt.read_text()))["slug"]
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant", "--slug", "mine",
+                                      "--rule", "Do Y."])
+    assert curator.main() == 0
+    before = prompt.read_text()
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", shipped])
+    assert curator.main() == 2 and prompt.read_text() == before
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", "mine"])
+    assert curator.main() == 0
+    assert list(curator.iter_lessons((tmp_path / ".assistant/lessons/assistant.md").read_text())) == []
 
 
 def test_the_slack_session_finds_the_lessons_tool_next_to_itself():
@@ -1134,3 +1204,208 @@ def test_a_git_marker_with_no_dirty_clock_is_left_as_it_is(pulse, tmp_path, monk
     monkeypatch.setitem(sys.modules, "app_update", fake("app_update", None, []))
     pulse.self_update_pulse(7)
     assert marker.read_text() == '{"last_attempt_ts": 5}' and marker.stat().st_mtime == 100
+
+
+# --- edits and lessons survive updates
+
+
+def edited_copy(au, home: Path, files: dict[str, str]) -> Path:
+    """The first download by hand of OLD holding `files`; returns `current`."""
+    turn_on(home)
+    result = au.maybe_update(now=1000, from_pulse=False, opener=GitHub(OLD, {OLD: archive(OLD, files)}))
+    assert result["changed"] and result["install_rc"] == 0
+    return home / ".assistant/app/current"
+
+
+def test_the_download_records_what_it_unpacked(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    recorded = json.loads((current / au.MANIFEST).read_text())
+    assert recorded["docs/guide.md"] == hashlib.sha256(b"guide\n").hexdigest()
+    assert set(recorded) == {"install.sh", "bin/ok.py", "bin/pulse.py", "bin/app_update.py",
+                             "launchagents/com.assistant.assistant-pulse.plist", "docs/guide.md"}
+
+
+def test_edits_and_added_files_in_current_move_to_each_new_version(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n", "skills/lesson/SKILL.md": "skill\n"})
+    (current / "docs/guide.md").write_text("my guide\n")
+    (current / "skills/lesson/notes.md").write_text("my notes\n")
+    for generated in ("bin/__pycache__/ok.cpython-313.pyc", "slack-reactor/package-lock.json",
+                      "slack-reactor/node_modules/x/index.js", "docs/.DS_Store"):
+        (current / generated).parent.mkdir(parents=True, exist_ok=True)
+        (current / generated).write_text("generated\n")
+    upstream = {"docs/guide.md": "guide\n", "skills/lesson/SKILL.md": "skill v2\n"}
+    first = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, upstream)}))
+    assert first["changed"] and "error" not in first
+    assert first["carried_edits"] == ["docs/guide.md", "skills/lesson/notes.md"]
+    second = au.maybe_update(now=9000, opener=GitHub(NEWER, {NEWER: archive(NEWER, upstream)}))
+    assert second["changed"] and second["carried_edits"] == ["docs/guide.md", "skills/lesson/notes.md"]
+    assert os.readlink(current) == NEWER
+    assert (current / "docs/guide.md").read_text() == "my guide\n"
+    assert (current / "skills/lesson/notes.md").read_text() == "my notes\n"
+    assert (current / "skills/lesson/SKILL.md").read_text() == "skill v2\n"
+    for generated in ("bin/__pycache__", "slack-reactor", "docs/.DS_Store"):
+        assert not (current / generated).exists(), generated
+
+
+def test_an_edit_to_a_file_main_also_changed_holds_the_update_and_copies_nothing(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    (current / "docs/guide.md").write_text("my guide\n")
+    (current / "docs/mine.md").write_text("mine\n")
+    gh = GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide v2\n"})})
+    held = au.maybe_update(now=5000, opener=gh)
+    assert not held["changed"] and held["skipped_reason"] == "local-edits"
+    assert held["error"].startswith("your edits to docs/guide.md in ~/.assistant/app/current conflict with "
+                                    f"changes in main {NEW[:12]}")
+    assert os.readlink(current) == OLD and (current / "docs/guide.md").read_text() == "my guide\n"
+    new = tmp_path / ".assistant/app" / NEW
+    assert (new / "docs/guide.md").read_text() == "guide v2\n" and not (new / "docs/mine.md").exists()
+    assert runs(tmp_path) == [f"{tmp_path}/.assistant/app/current 0 --apply"]
+    (current / "docs/guide.md").unlink()
+    moved = au.maybe_update(now=9000, opener=gh)
+    assert moved["changed"] and moved["carried_edits"] == ["docs/mine.md"]
+    assert (current / "docs/guide.md").read_text() == "guide v2\n"
+
+
+def test_an_edit_main_made_too_is_not_a_conflict(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    (current / "docs/guide.md").write_text("guide v2\n")
+    result = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide v2\n"})}))
+    assert result["changed"] and "carried_edits" not in result and "error" not in result
+
+
+def test_a_folder_unpacked_before_downloads_were_recorded_gets_the_record_from_its_commit(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    (current / au.MANIFEST).unlink()
+    (current / "docs/guide.md").write_text("my guide\n")
+    gone = au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide\n"})}))
+    assert gone["skipped_reason"] == "fetch-failed" and os.readlink(current) == OLD
+    assert gone["error"].startswith(f"could not download {OLD[:12]} to find your edits: ")
+    gh = GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide\n"}),
+                      OLD: archive(OLD, {"docs/guide.md": "guide\n"})})
+    result = au.maybe_update(now=9000, opener=gh)
+    assert result["changed"] and result["carried_edits"] == ["docs/guide.md"]
+    assert f"https://codeload.github.com/elitecoder/assistant/tar.gz/{OLD}" in gh.urls
+    assert (current / "docs/guide.md").read_text() == "my guide\n"
+    assert sorted(p.name for p in (tmp_path / ".assistant/app").iterdir()) == [OLD, NEW, "current", "previous"]
+
+
+def test_a_rollback_keeps_edits_made_in_current(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide\n"})}))
+    (current / "docs/guide.md").write_text("my guide\n")
+    result = au.rollback()
+    assert result["rolled_back"] and result["carried_edits"] == ["docs/guide.md"]
+    assert os.readlink(current) == OLD and (current / "docs/guide.md").read_text() == "my guide\n"
+
+
+def test_a_rollback_that_would_drop_an_edit_is_refused(au, tmp_path):
+    current = edited_copy(au, tmp_path, {"docs/guide.md": "guide\n"})
+    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, {"docs/guide.md": "guide v2\n"})}))
+    (current / "docs/guide.md").write_text("my guide\n")
+    result = au.rollback()
+    assert result == {"rolled_back": False, "error": au._edits_conflict(["docs/guide.md"], f"previous {OLD[:12]}")}
+    assert os.readlink(current) == NEW and (current / "docs/guide.md").read_text() == "my guide\n"
+    assert (tmp_path / ".assistant/app" / OLD / "docs/guide.md").read_text() == "guide\n"
+
+
+def test_a_rollback_that_cant_tell_edits_apart_is_refused(au, tmp_path, monkeypatch):
+    current = edited_copy(au, tmp_path, {})
+    au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW)}))
+    (current / au.MANIFEST).unlink()
+    monkeypatch.setattr(au.urllib.request, "urlopen", GitHub(NEW))
+    result = au.rollback()
+    assert not result["rolled_back"] and result["error"].startswith(f"could not download {NEW[:12]} to find your edits: ")
+    assert os.readlink(current) == NEW
+
+
+def test_the_ledger_names_the_edits_an_update_kept(pulse, tmp_path, monkeypatch):
+    turn_on(tmp_path)
+    done = {"attempted": True, "changed": True, "installed": True, "install_rc": 0, "skipped_reason": None,
+            "source": "download", "from_sha": OLD[:12], "to_sha": NEW[:12], "carried_edits": ["docs/guide.md"]}
+    monkeypatch.setitem(sys.modules, "app_update", fake("app_update", done, []))
+    pulse.self_update_pulse(7)
+    (row,) = [r for r in ledger(tmp_path) if r["kind"] == "self-update"]
+    assert row["evidence"] == f"downloaded {OLD[:12]}..{NEW[:12]}; install=ran; kept your edits to docs/guide.md"
+
+
+def test_saved_lessons_join_the_end_of_the_prompts_lessons(tmp_path, monkeypatch):
+    from assistant import local_lessons
+    monkeypatch.setenv("HOME", str(tmp_path))
+    prompt = "# P\n\n## Lessons\n\n<!-- lesson: a, scope: general, added: 2026-01-01 -->\nA.\n\n## After\n\nZ\n"
+    assert local_lessons.added_to(prompt, "assistant") == prompt
+    saved = tmp_path / ".assistant/lessons/assistant.md"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n")
+    assert local_lessons.added_to(prompt, "assistant") == prompt
+    saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n\n<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n")
+    assert local_lessons.added_to(prompt, "assistant") == (
+        "# P\n\n## Lessons\n\n<!-- lesson: a, scope: general, added: 2026-01-01 -->\nA.\n\n"
+        "<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n\n## After\n\nZ\n")
+    assert local_lessons.added_to("# P\n", "assistant") == (
+        "# P\n\n## Lessons\n\n<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n")
+    assert local_lessons.added_to(prompt, "strategist") == prompt
+
+
+def observer_prompt(home: Path, prompt_file: Path) -> str:
+    """The prompt the Observer is given, read back from its run folder."""
+    pulse = load("pulse_observer_mod", REPO / "bin/pulse.py")
+    pulse.OBSERVER_BATCH_PROMPT = prompt_file
+    import llm_runner
+
+    class Stop(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Stop
+    original = llm_runner.load_route_config
+    llm_runner.load_route_config = stop
+    try:
+        with pytest.raises(Stop):
+            pulse.call_observer_batch([{"ws_ref": "workspace:1", "title": "t", "cwd": str(home)}], pulse_idx=1, batch_idx=0)
+    finally:
+        llm_runner.load_route_config = original
+    return (home / ".assistant/observer-runs/0001/batch-0/prompt.md").read_text()
+
+
+def test_a_lesson_saved_in_a_downloaded_copy_reaches_the_observer_after_two_updates(au, tmp_path, monkeypatch):
+    shipped = {rel: (REPO / rel).read_text() for rel in (
+        "bin/assistant-curator.py", "src/assistant/__init__.py", "src/assistant/local_lessons.py",
+        "prompts/observer-batch-prompt.md", "prompts/strategist-draft-prompt.md", ".claude/rules/assistant-lessons.md")}
+    current = edited_copy(au, tmp_path, shipped)
+    env = {**os.environ, "HOME": str(tmp_path)}
+    write = subprocess.run([sys.executable, str(current / "bin/assistant-curator.py"), "write", "--target", "assistant",
+                            "--slug", "kept-lesson", "--trigger", "When the Observer judges X",
+                            "--rule", "Say Y."], env=env, capture_output=True, text=True)
+    assert write.returncode == 0, write.stderr
+    assert "kept-lesson" not in (current / "prompts/observer-batch-prompt.md").read_text()
+    newer = {**shipped, "prompts/observer-batch-prompt.md": shipped["prompts/observer-batch-prompt.md"] + "\nUpstream rule.\n"}
+    assert au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, shipped)}))["changed"]
+    result = au.maybe_update(now=9000, opener=GitHub(NEWER, {NEWER: archive(NEWER, newer)}))
+    assert result["changed"] and "carried_edits" not in result and "error" not in result
+    assert sorted(p.name for p in (tmp_path / ".assistant/app").iterdir()) == [NEW, NEWER, "current", "previous"]
+    listed = subprocess.run([sys.executable, str(current / "bin/assistant-curator.py"), "list", "--target", "assistant"],
+                            env=env, capture_output=True, text=True)
+    assert "kept-lesson" in listed.stdout
+    prompt = observer_prompt(tmp_path, current / "prompts/observer-batch-prompt.md")
+    lessons = prompt[prompt.index("\n## Lessons\n"):prompt.index("\n\n---\n\n## RUNTIME CONTEXT\n")]
+    assert "Upstream rule." in lessons
+    assert "<!-- lesson: kept-lesson, scope: general, added: " in lessons
+    assert lessons.rstrip().endswith("**When the Observer judges X**\n\nSay Y.")
+
+
+def test_a_saved_strategist_lesson_reaches_the_strategist(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    saved = tmp_path / ".assistant/lessons/strategist.md"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("## Lessons\n\n<!-- lesson: draft-well, scope: general, added: 2026-01-02 -->\nDraft well.\n")
+    strategist = load("strategist_lessons_mod", REPO / "bin/strategist.py")
+    prompts = []
+    monkeypatch.setattr(strategist, "_spawn", lambda prompt, run_dir, name: prompts.append(prompt))
+    monkeypatch.setattr(strategist, "read_draft", lambda path: None)
+    monkeypatch.setattr(strategist, "read_context_file", lambda path: None)
+    strategist.call_strategist_draft({"id": "g"}, "research", "T", "D", 1)
+    strategist.call_strategist_context({"id": "d"}, 1)
+    for prompt in prompts:
+        lessons = prompt[prompt.index("\n## Lessons\n"):prompt.index("\n\n---\n\n## RUNTIME CONTEXT")]
+        assert lessons.rstrip().endswith("<!-- lesson: draft-well, scope: general, added: 2026-01-02 -->\nDraft well.")
+    assert len(prompts) == 2

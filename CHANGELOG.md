@@ -128,12 +128,15 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   the version you left; `--force` ends the hold and says `ended_hold`. A
   failed install or restart is tried again on the next run, and a restart that
   keeps failing shows as a failed update. The Slack session moves to the new
-  folder before it answers its next message. While it's on, the
-  lessons tool refuses Observer, Strategist, and Assistant repo lessons, which
-  the next update would lose; semantic memory search uses word matching; the
-  Slack reactor reinstalls its npm packages after each update, and fails to
-  start then when you're offline; and edits through `~/.claude/skills` are
-  lost at the next update. The setup check stops requiring git. See
+  folder before it answers its next message. Each update copies files you
+  changed or added in `current`, such as edits through `~/.claude/skills` or
+  the operating guide, into the new version, and stays on the old one while
+  main changes the same file. While it's on, the lessons tool saves Observer
+  and Strategist lessons to `~/.assistant/lessons/`, which updates never touch,
+  and their prompts read them from there; it refuses Assistant repo lessons;
+  semantic memory search uses word matching; and the Slack reactor reinstalls
+  its npm packages after each update, and fails to start then when you're
+  offline. The setup check stops requiring git. See
   [Update by download, without git](docs/configuration.md#update-by-download-without-git)
   for what changes while it's on and how to turn it off.
 - When the self-update step itself crashes, in either update mode, the pulse

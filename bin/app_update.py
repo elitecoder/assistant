@@ -14,11 +14,15 @@ runs. Once an hour, the pulse:
   3. Checks the unpacked files: no conflict markers, and every Python file
      parses. A commit that fails is refused and stays refused, with a reminder
      once a day, until main moves.
-  4. Points `current` at the new folder in one step, points `previous` at the
+  4. Copies files you changed or added in `current`, such as edits through
+     ~/.claude/skills or the operating guide, into the new folder. If main
+     changed one of those files too, it stays on the old version until you
+     move your edit.
+  5. Points `current` at the new folder in one step, points `previous` at the
      old one, and runs install.sh --apply from `current`.
-  5. Reloads each Assistant service still loaded from elsewhere. The pulse
+  6. Reloads each Assistant service still loaded from elsewhere. The pulse
      can't reload itself, so a helper reloads it once this pulse run ends.
-  6. Deletes every other downloaded folder.
+  7. Deletes every other downloaded folder.
 
 The first pulse after this turns on, running from your checkout, makes the
 first download and moves every service, itself included, onto `current`.
@@ -30,6 +34,7 @@ Run it by hand:
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -63,6 +68,9 @@ DAEMON_LABEL = "com.mukul.assistant-daemon"
 PULSE_LABEL = self_update.SELF_PLIST_LABEL
 PULSE_WAIT_SEC = 3600
 GONE_WAIT_SEC = 10
+MANIFEST = ".download-manifest.json"
+GENERATED_DIRS = {"__pycache__", "node_modules", ".venv-mem0"}
+GENERATED_FILES = {".DS_Store", "slack-reactor/package-lock.json"}
 
 
 def app_root() -> Path:
@@ -143,8 +151,60 @@ def download(slug: str, sha: str, root: Path, opener=None) -> Path:
             top, members = _checked_members(tar)
             extra = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
             tar.extractall(tmp, members=members, **extra)
+        (Path(tmp) / top / MANIFEST).write_text(json.dumps(files(Path(tmp) / top), sort_keys=True))
         os.replace(Path(tmp) / top, dest)
     return dest
+
+
+def files(tree: Path) -> dict[str, str]:
+    """The SHA-256 of each file under `tree`, by its path, leaving out what
+    running Assistant generates there."""
+    out = {}
+    for folder, dirs, names in os.walk(tree):
+        dirs[:] = [d for d in dirs if d not in GENERATED_DIRS]
+        for name in names:
+            path = Path(folder) / name
+            rel = path.relative_to(tree).as_posix()
+            if rel == MANIFEST or rel in GENERATED_FILES or name in GENERATED_FILES \
+                    or path.suffix in (".pyc", ".pyo") or path.is_symlink():
+                continue
+            out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def manifest(slug: str, sha: str, root: Path, opener=None) -> dict[str, str]:
+    """What root/<sha> held when it was unpacked. A folder unpacked before
+    this was recorded gets it from a fresh download of the same commit."""
+    path = root / sha / MANIFEST
+    if not path.is_file():
+        with tempfile.TemporaryDirectory(prefix=".incoming-", dir=root) as tmp:
+            shutil.copyfile(download(slug, sha, Path(tmp), opener) / MANIFEST, path)
+    return json.loads(path.read_text())
+
+
+def carry_edits(old: Path, new: Path, unpacked: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Copy each file changed or added in `old` since it was unpacked into
+    `new`, so edits made through ~/.claude links into `current` survive the
+    switch. A file `new` also changes is a conflict. Returns (carried,
+    conflicts), and copies nothing when there's a conflict."""
+    fresh = files(new)
+    carry, conflicts = [], []
+    for rel, digest in files(old).items():
+        if digest in (unpacked.get(rel), fresh.get(rel)):
+            continue
+        (carry if fresh.get(rel) == unpacked.get(rel) else conflicts).append(rel)
+    if conflicts:
+        return [], sorted(conflicts)
+    for rel in carry:
+        (new / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old / rel, new / rel)
+    return sorted(carry), []
+
+
+def _edits_conflict(conflicts: list[str], stays: str) -> str:
+    return (f"your edits to {', '.join(conflicts)} in ~/.assistant/app/current conflict with changes in "
+            f"{stays}; copy them into your checkout, then delete those files from current, and the "
+            f"next run puts that version's copy back")[:500]
 
 
 def check_tree(tree: Path) -> tuple[bool, str]:
@@ -469,6 +529,19 @@ def update(block: dict, *, now: float, from_pulse: bool, opener=None, force: boo
         _write_marker(marker)
         result.update(skipped_reason="syntax-fail", syntax_error=detail)
         return result
+    if old and (root / old).is_dir():
+        try:
+            unpacked = manifest(slug, old, root, opener)
+        except Exception as exc:  # noqa: BLE001 — a failed download is reported, never raised
+            result.update(skipped_reason="fetch-failed",
+                          error=f"could not download {old[:12]} to find your edits: {exc}"[:500])
+            return result
+        carried, conflicts = carry_edits(root / old, tree, unpacked)
+        if conflicts:
+            result.update(skipped_reason="local-edits", error=_edits_conflict(conflicts, f"main {sha[:12]}"))
+            return result
+        if carried:
+            result["carried_edits"] = carried
     plist_changed = not (old and _same_file(root / old / SELF_PLIST, tree / SELF_PLIST))
     switch(root, sha)
     result["changed"] = True
@@ -537,11 +610,20 @@ def _rollback(from_pulse: bool) -> dict:
     cur, prev = target(root / "current"), target(root / "previous")
     if not cur or not prev or not (root / prev).is_dir():
         return {"rolled_back": False, "error": f"there's no previous version in {root}"}
+    try:
+        unpacked = manifest(repo_slug(settings() or {}), cur, root)
+    except Exception as exc:  # noqa: BLE001 — a failed download is reported, never raised
+        return {"rolled_back": False, "error": f"could not download {cur[:12]} to find your edits: {exc}"[:500]}
+    carried, conflicts = carry_edits(root / cur, root / prev, unpacked)
+    if conflicts:
+        return {"rolled_back": False, "error": _edits_conflict(conflicts, f"previous {prev[:12]}")}
     _point(root / "previous", cur)
     _point(root / "current", prev)
     marker = _read_marker()
     marker["held"] = cur
     result = {"rolled_back": True, "from_sha": _short(cur), "to_sha": _short(prev)}
+    if carried:
+        result["carried_edits"] = carried
     _install(root, result, marker, prev, from_pulse)
     return {k: v for k, v in result.items() if k != "installed"}
 

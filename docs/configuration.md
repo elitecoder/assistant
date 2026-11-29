@@ -80,6 +80,11 @@ From then on, about once an hour, the pulse:
   `bin/app_update.py` is missing, if a file Assistant runs or installs has a
   conflict marker, if a Python file won't parse, or if the new copy's updater
   won't start;
+- copies each file you changed or added in `current`, such as an edit through
+  `~/.claude/skills/<name>` or `~/.claude/assistant-operating-guide.md`, into
+  the new folder. If main changed that file too, it keeps the version it has
+  and the dashboard names the file; copy your edit into your checkout, delete
+  the file from `current`, and the next run goes ahead with main's copy;
 - points `previous` at the version it has and `current` at the new folder,
   runs `install.sh --apply`, which restarts every running Assistant service
   onto the new folder, reloads the pulse once its run ends if its LaunchAgent
@@ -99,6 +104,8 @@ gui/$UID/com.mukul.assistant-daemon`.
 
 To go back one version, run `python3 ~/.assistant/app/previous/bin/app_update.py
 --rollback`, which works even when the current version's updater is broken.
+It copies your edits in `current` back with it, and refuses when the version
+you go back to has a different copy of an edited file.
 The rollback holds while main stays on the version you left; once main moves to
 a newer commit, the next update installs that one. To undo a rollback, run it
 again, or run `bin/app_update.py --force`, which ends the hold and goes to main
@@ -107,11 +114,13 @@ To update from a fork, add `"repo": "owner/name"`.
 
 While it's on, which is every install that doesn't turn it off:
 
-- Lessons for the Observer, the Strategist, and the Assistant repo can't be
-  saved into the downloaded copy, because the next update replaces it. The
-  lessons tool refuses them and says to save them from your checkout, where
-  they reach the live install once they're merged into main. Lessons in
-  `~/.claude/CLAUDE.md` work as before.
+- Lessons for the Observer and the Strategist are saved to
+  `~/.assistant/lessons/assistant.md` and `strategist.md`, which updates never
+  touch, and each prompt reads them after its own lessons. `list` shows both,
+  and `rm` removes only saved ones; remove a lesson that ships in the prompt
+  from your checkout. Assistant repo lessons are refused, because they're
+  rules for sessions working in the repo: save them from your checkout.
+  Lessons in `~/.claude/CLAUDE.md` work as before.
 - Semantic memory search uses plain word matching, because the downloaded copy
   has no `.venv-mem0`.
 - The Slack reactor installs its npm packages again the first time it starts
@@ -120,8 +129,10 @@ While it's on, which is every install that doesn't turn it off:
   is still writing an earlier reply, moves the session to the new folder and
   that earlier reply is lost.
 - Edits made through `~/.claude/skills/<name>` or
-  `~/.claude/assistant-operating-guide.md` land in the downloaded copy and are
-  lost at the next update. Edit skills in your checkout and merge them instead.
+  `~/.claude/assistant-operating-guide.md` land in the downloaded copy. Each
+  update copies them into the new version, and stops while main changes the
+  same file, so they stay yours until you merge them. A file you delete there
+  comes back at the next update.
 - The downloaded copy follows main of `elitecoder/assistant`, or of the repo
   you set with `"repo"`, whatever branch or fork your checkout is on.
 - A `config.json` that can't be read counts as on, so a typo in a file that
