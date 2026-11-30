@@ -401,19 +401,21 @@ def test_the_hook_does_nothing_when_agent_session_cannot_load(monkeypatch):
     assert module.main() is None
 
 
-def imported_modules(flag):
+def imported_modules(*argv, flag="0"):
+    env = {k: v for k, v in clean_env().items() if not k.startswith("COVERAGE_")}
     result = subprocess.run(
-        [sys.executable, "-X", "importtime", str(HOOK)],
+        [sys.executable, "-X", "importtime", *argv],
         input=json.dumps({"transcript_path": "/nonexistent", "prompt": "status?"}),
-        capture_output=True, text=True, env={**clean_env(), "ASSISTANT_IDLE_RETURN": flag}, timeout=30)
+        capture_output=True, text=True, env={**env, "ASSISTANT_IDLE_RETURN": flag}, timeout=30)
     assert (result.returncode, result.stdout) == (0, "")
     return {line.rsplit("|", 1)[1].strip() for line in result.stderr.splitlines()
             if line.startswith("import time:")}
 
 
-def test_with_the_flag_off_the_hook_exits_before_its_heavy_imports():
-    assert {"agent_session", "json", "datetime"} <= imported_modules("1")
-    assert not {"agent_session", "json", "datetime"} & imported_modules("0")
+def test_with_the_flag_off_the_hook_loads_nothing_a_bare_python_start_does_not():
+    bare = imported_modules("-c", "pass")
+    assert "agent_session" in imported_modules(str(HOOK), flag="1") - bare
+    assert imported_modules(str(HOOK), flag="0") - bare == set()
 
 
 def test_the_hook_can_be_imported_without_running(tmp_path):
