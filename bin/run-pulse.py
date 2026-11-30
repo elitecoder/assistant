@@ -34,6 +34,7 @@ PULSE = BIN / "pulse.py"
 # (`tests/test_run_pulse_wrapper.py` checks the list).
 STARTUP_FILES = (PULSE, BIN.parent / "src/assistant/__init__.py",
                  BIN.parent / "src/assistant/effects.py",
+                 BIN.parent / "src/assistant/local_lessons.py",
                  BIN.parent / "src/assistant/logcap.py",
                  BIN.parent / "src/assistant/mode.py",
                  BIN.parent / "src/assistant/model_tiers.py",
