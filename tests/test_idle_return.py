@@ -401,6 +401,21 @@ def test_the_hook_does_nothing_when_agent_session_cannot_load(monkeypatch):
     assert module.main() is None
 
 
+def imported_modules(flag):
+    result = subprocess.run(
+        [sys.executable, "-X", "importtime", str(HOOK)],
+        input=json.dumps({"transcript_path": "/nonexistent", "prompt": "status?"}),
+        capture_output=True, text=True, env={**clean_env(), "ASSISTANT_IDLE_RETURN": flag}, timeout=30)
+    assert (result.returncode, result.stdout) == (0, "")
+    return {line.rsplit("|", 1)[1].strip() for line in result.stderr.splitlines()
+            if line.startswith("import time:")}
+
+
+def test_with_the_flag_off_the_hook_exits_before_its_heavy_imports():
+    assert {"agent_session", "json", "datetime"} <= imported_modules("1")
+    assert not {"agent_session", "json", "datetime"} & imported_modules("0")
+
+
 def test_the_hook_can_be_imported_without_running(tmp_path):
     spec = importlib.util.spec_from_file_location("idle_return", HOOK)
     module = importlib.util.module_from_spec(spec)

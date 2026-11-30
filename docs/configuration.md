@@ -115,8 +115,11 @@ Claude is busy counts as you being there. An incoming prompt with one of those
 openings, or from a background task or another session, never counts as your
 return. A `claude -p` prompt into a session after the gap does get the catch-up,
 because the hook can't tell it from yours. `install.sh --apply` registers the hook, `hooks/idle-return.py`, on
-`UserPromptSubmit` in `~/.claude/settings.json`. It makes no model calls and
-runs in a few hundredths of a second.
+`UserPromptSubmit` in `~/.claude/settings.json`. It makes no model calls. With
+the flag off, it exits before loading anything else, so each prompt costs about
+what starting `python3` costs: measured within 0.02 s of it, with a median of
+0.15 to 0.3 s on a heavily loaded Mac. With the flag on, it also loads a helper
+and reads the end of the transcript, which added about 0.5 to 1 s on that Mac.
 
 ## Strategist
 

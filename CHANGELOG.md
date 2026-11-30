@@ -22,6 +22,8 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   default; `ASSISTANT_IDLE_RETURN_MINUTES` sets the gap (default 60).
   `install.sh --apply` registers `hooks/idle-return.py` on `UserPromptSubmit`
   in Claude settings only.
+  With the flag off, the hook exits before loading anything else, so each
+  prompt costs only a `python3` start.
 
 ### Security
 - Stop a Slack reaction from anyone else starting an agent on your Mac. Until
