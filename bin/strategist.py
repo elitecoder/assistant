@@ -48,7 +48,7 @@ BIN = REPO / "bin"
 SRC = REPO / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-from assistant import model_tiers  # noqa: E402
+from assistant import local_lessons, model_tiers  # noqa: E402
 
 STRATEGIST_DRAFT_PROMPT = REPO / "prompts/strategist-draft-prompt.md"
 
@@ -273,7 +273,7 @@ def call_strategist_draft(goal: dict, step_class: str,
         "template": {"title": template_title, "detail": template_detail},
     }
     prompt = (
-        STRATEGIST_DRAFT_PROMPT.read_text()
+        local_lessons.added_to(STRATEGIST_DRAFT_PROMPT.read_text(), "strategist")
         + "\n\n---\n\n## RUNTIME CONTEXT\n\n"
         + "Return only your ONE JSON object in the final response.\n\n"
         + f"Compatibility archive path (optional):\n\n    {draft_path}\n\n"
@@ -303,7 +303,7 @@ def call_strategist_context(decision: dict, pulse_idx: int) -> str | None:
             ("id", "title", "snippet", "source", "kind", "lane", "refs",
              "recommended", "goal_refs")}
     prompt = (
-        STRATEGIST_DRAFT_PROMPT.read_text()
+        local_lessons.added_to(STRATEGIST_DRAFT_PROMPT.read_text(), "strategist")
         + "\n\n---\n\n## RUNTIME CONTEXT — decision pre-research (draft-only)\n\n"
         + "Return only a SHORT markdown context (what this decision is, the "
           "relevant background, and a suggested reversible next move) in the "

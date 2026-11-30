@@ -39,6 +39,10 @@ def curator(tmp_path) -> Path:
     copy = tmp_path / "bin" / "assistant-curator.py"
     copy.parent.mkdir()
     copy.write_text(CURATOR.read_text())
+    package = tmp_path / "src" / "assistant"
+    package.mkdir(parents=True)
+    for name in ("__init__.py", "local_lessons.py"):
+        (package / name).write_text((REPO / "src" / "assistant" / name).read_text())
     return copy
 
 
