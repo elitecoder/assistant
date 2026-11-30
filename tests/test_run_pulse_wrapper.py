@@ -40,6 +40,7 @@ def _layout(tmp: Path, pulse_body: str, model_tiers: str = "TIERS = {}\n") -> Pa
     (tmp / "src/assistant/model_tiers.py").write_text(model_tiers)
     (tmp / "src/assistant/transcript_slice.py").write_text("")
     (tmp / "src/assistant/logcap.py").write_text("")
+    (tmp / "src/assistant/local_lessons.py").write_text("")
     (tmp / "src/assistant/redact.py").write_text("")
     (tmp / "src/assistant/mode.py").write_text("")
     (tmp / "src/assistant/session_effects.py").write_text("")

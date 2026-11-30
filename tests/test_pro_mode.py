@@ -23,7 +23,7 @@ from test_pulse import fixture_home, load_pulse as load_pulse_at
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
-from assistant import mode  # noqa: E402
+from assistant import local_lessons, mode  # noqa: E402
 
 pytestmark = pytest.mark.real_mode
 
@@ -875,3 +875,95 @@ def test_a_parked_task_row_has_no_dispatched_pill_and_its_reason_is_the_blocked_
     assert ">dispatched</span>" not in row and ">blocked</span>" in row
     assert 'title="Parked: Assistant started workspace:1000010007 but nothing could be typed into it."' in row
     assert ">dispatched</span>" in other  # an ordinary dispatched task still shows it
+
+
+def test_the_installer_restarts_running_services_when_the_folder_behind_current_changes(tmp_path):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    app = tmp_path / "app"
+    for name in ("a", "b"):
+        shutil.copytree(REPO, app / name, ignore=shutil.ignore_patterns(".git", ".venv", ".worktrees", "__pycache__"))
+    (app / "current").symlink_to("a")
+    env = {**installer_env(home), "ASSISTANT_SELF_UPDATE": "1"}
+    server = "com.assistant.assistant-todo-server"
+    log = fake_launchctl(env, running={server})
+    run_installer(env, repo=app / "current")
+    log.write_text("")
+    run_installer(env, repo=app / "current")
+    assert "kickstart" not in log.read_text()
+    (app / "current").unlink()
+    (app / "current").symlink_to("b")
+    run_installer(env, repo=app / "current")
+    assert f"kickstart -k gui/{os.getuid()}/{server}" in log.read_text()
+
+
+def test_the_installer_keeps_lessons_saved_from_a_downloaded_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    monkeypatch.setenv("HOME", str(home))
+    saved = [local_lessons.path(target) for target in ("assistant", "strategist")]
+    for path in saved:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n")
+    run_installer(env)
+    for path in saved:
+        assert path.read_text() == "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
+
+
+def test_the_installer_waits_for_a_service_to_stop_before_starting_it_again(tmp_path):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    server = "com.assistant.assistant-todo-server"
+    (home / "loaded").write_text(server + "\n")
+    (home / "stopping").mkdir()
+    Path(env["ASSISTANT_TEST_LAUNCHCTL"]).write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$*" >> "$HOME/launchctl.log"\n'
+        'case "$1" in\n'
+        '  print) label="${2##*/}"\n'
+        '         if [ -f "$HOME/stopping/$label" ]; then\n'
+        '           n=$(cat "$HOME/stopping/$label"); [ "$n" -gt 0 ] || { rm "$HOME/stopping/$label"; exit 1; }\n'
+        '           echo $((n - 1)) > "$HOME/stopping/$label"; echo "\tstate = running"; exit 0\n'
+        '         fi\n'
+        '         grep -qx "$label" "$HOME/loaded" || exit 1; echo "\tstate = running" ;;\n'
+        '  bootout) label="${2##*/}"; grep -qx "$label" "$HOME/loaded" || exit 3\n'
+        '           grep -vx "$label" "$HOME/loaded" > "$HOME/loaded.new"; mv "$HOME/loaded.new" "$HOME/loaded"\n'
+        '           echo 2 > "$HOME/stopping/$label" ;;\n'
+        '  bootstrap|load) plist="$3"; [ "$1" = load ] && plist="$2"; label="$(basename "$plist" .plist)"\n'
+        '           [ -f "$HOME/stopping/$label" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }\n'
+        '           echo "$label" >> "$HOME/loaded" ;;\n'
+        '  kickstart) exit 0 ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n')
+    proc = run_installer(env)
+    assert server in (home / "loaded").read_text().split()
+    assert f"couldn't reload {server}" not in proc.stdout + proc.stderr
+
+
+def test_the_installer_restarts_the_older_named_assistant_services_when_code_changes(tmp_path):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    watcher, daemon = "com.mukul.assistant-cmux-watcher", "com.mukul.assistant-daemon"
+    log = fake_launchctl(env, running={watcher, daemon})
+    (home / ".assistant/service-code.sha256").write_text("old\n")
+    run_installer(env)
+    kicks = log.read_text()
+    assert f"kickstart -k gui/{os.getuid()}/{watcher}" in kicks
+    assert f"kickstart -k gui/{os.getuid()}/{daemon}" in kicks
+
+
+def test_an_automatic_update_never_restarts_the_daemon_it_runs_inside(tmp_path):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = {**installer_env(home), "ASSISTANT_SELF_UPDATE": "1"}
+    watcher, daemon = "com.mukul.assistant-cmux-watcher", "com.mukul.assistant-daemon"
+    log = fake_launchctl(env, running={watcher, daemon})
+    (home / ".assistant/service-code.sha256").write_text("old\n")
+    proc = run_installer(env)
+    kicks = log.read_text()
+    assert f"kickstart -k gui/{os.getuid()}/{watcher}" in kicks
+    assert f"kickstart -k gui/{os.getuid()}/{daemon}" not in kicks
+    assert f"skip restart of {daemon}" in proc.stdout

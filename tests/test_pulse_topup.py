@@ -60,6 +60,12 @@ def _read_ledger(home: Path) -> list[dict]:
 
 # ─── self_update_pulse ────────────────────────────────────────────────────────
 
+@pytest.fixture()
+def git_mode(home):
+    """Download updates are the default; these tests turn them off to reach the git updater."""
+    (home / ".assistant/config.json").write_text(json.dumps({"self_update": {"download": False}}))
+
+
 class _FakeSelfUpdate:
     """Stand-in for the lazily-imported self_update module. maybe_update returns
     whatever `result` was set to, or raises if `raises` is set."""
@@ -79,7 +85,7 @@ def _inject_self_update(mod, result, raises=None):
     sys.modules["self_update"] = _FakeSelfUpdate(result, raises)
 
 
-def test_self_update_none_throttled_no_ledger(mod, home):
+def test_self_update_none_throttled_no_ledger(mod, home, git_mode):
     _inject_self_update(mod, None)
     try:
         mod.self_update_pulse(7)
@@ -88,7 +94,7 @@ def test_self_update_none_throttled_no_ledger(mod, home):
     assert _read_ledger(home) == []
 
 
-def test_cleared_stale_lock_is_ledgered_even_when_nothing_else_happened(mod, home):
+def test_cleared_stale_lock_is_ledgered_even_when_nothing_else_happened(mod, home, git_mode):
     """A cleared lock means something left a git lock behind again; the ledger
     shows it so the cleanup can't hide a new cause."""
     _inject_self_update(mod, {"changed": False, "skipped_reason": None, "error": None,
@@ -103,7 +109,7 @@ def test_cleared_stale_lock_is_ledgered_even_when_nothing_else_happened(mod, hom
     assert entry["evidence"] == "removed a stale /r/.git/index.lock"
 
 
-def test_self_update_clean_no_change_silent(mod, home):
+def test_self_update_clean_no_change_silent(mod, home, git_mode):
     _inject_self_update(mod, {"changed": False, "skipped_reason": None, "error": None})
     try:
         mod.self_update_pulse(7)
@@ -112,7 +118,7 @@ def test_self_update_clean_no_change_silent(mod, home):
     assert _read_ledger(home) == []
 
 
-def test_self_update_changed_installed_stashed_verified(mod, home):
+def test_self_update_changed_installed_stashed_verified(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": True,
         "files_changed": ["bin/pulse.py", "skills/todo/SKILL.md"],
@@ -137,7 +143,7 @@ def test_self_update_changed_installed_stashed_verified(mod, home):
     assert e["key"] == "self-update-bbbbbbbbbbbb"
 
 
-def test_self_update_changed_install_failed(mod, home):
+def test_self_update_changed_install_failed(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": True,
         "files_changed": ["skills/todo/SKILL.md"],
@@ -154,7 +160,7 @@ def test_self_update_changed_install_failed(mod, home):
     assert "install_rc=42" in e["evidence"]
 
 
-def test_self_update_changed_self_plist_reload_deferred(mod, home):
+def test_self_update_changed_self_plist_reload_deferred(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": True,
         "files_changed": ["launchagents/x.plist"],
@@ -173,7 +179,7 @@ def test_self_update_changed_self_plist_reload_deferred(mod, home):
     assert "install=ran" in e["evidence"]
 
 
-def test_self_update_changed_install_not_needed(mod, home):
+def test_self_update_changed_install_not_needed(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": True,
         "files_changed": ["bin/pulse.py"],
@@ -190,7 +196,7 @@ def test_self_update_changed_install_not_needed(mod, home):
     assert "install=not-needed" in e["evidence"]
 
 
-def test_self_update_reason_ahead_verified(mod, home):
+def test_self_update_reason_ahead_verified(mod, home, git_mode):
     _inject_self_update(mod, {"changed": False, "skipped_reason": "ahead", "ahead": 3})
     try:
         mod.self_update_pulse(9)
@@ -202,7 +208,7 @@ def test_self_update_reason_ahead_verified(mod, home):
     assert e["key"] == "self-update-skip-ahead-p9"
 
 
-def test_self_update_reason_dirty_verified(mod, home):
+def test_self_update_reason_dirty_verified(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": False, "skipped_reason": "dirty", "dirty_age_sec": 7200,
     })
@@ -216,7 +222,7 @@ def test_self_update_reason_dirty_verified(mod, home):
     assert e["key"] == "self-update-skip-dirty-p9"
 
 
-def test_self_update_reason_stash_failed(mod, home):
+def test_self_update_reason_stash_failed(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": False, "skipped_reason": "stash-failed",
         "error": "git stash refused",
@@ -231,7 +237,7 @@ def test_self_update_reason_stash_failed(mod, home):
     assert e["key"] == "self-update-stash-failed-p9"
 
 
-def test_self_update_reason_syntax_fail(mod, home):
+def test_self_update_reason_syntax_fail(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": False, "skipped_reason": "syntax-fail",
         "from_sha": "aaaaaaaaaaaa", "to_sha": "bbbbbbbbbbbb",
@@ -250,7 +256,7 @@ def test_self_update_reason_syntax_fail(mod, home):
                              "conflict marker at bin/pulse.py:42")
 
 
-def test_self_update_already_refused_commit_is_silent(mod, home):
+def test_self_update_already_refused_commit_is_silent(mod, home, git_mode):
     _inject_self_update(mod, {"changed": False, "skipped_reason": "syntax-fail-known"})
     try:
         mod.self_update_pulse(14)
@@ -259,7 +265,7 @@ def test_self_update_already_refused_commit_is_silent(mod, home):
     assert _read_ledger(home) == []
 
 
-def test_self_update_gate_error_is_recorded(mod, home):
+def test_self_update_gate_error_is_recorded(mod, home, git_mode):
     _inject_self_update(mod, {"changed": False, "skipped_reason": "gate-error",
                               "error": "could not read bin/pulse.py at bbbb"})
     try:
@@ -272,7 +278,7 @@ def test_self_update_gate_error_is_recorded(mod, home):
     assert e["evidence"] == "self-update gate-error: could not read bin/pulse.py at bbbb"
 
 
-def test_self_update_other_reason_failed(mod, home):
+def test_self_update_other_reason_failed(mod, home, git_mode):
     _inject_self_update(mod, {
         "changed": False, "skipped_reason": "pull-failed",
         "error": "ff-only refused",
@@ -287,7 +293,7 @@ def test_self_update_other_reason_failed(mod, home):
     assert e["key"] == "self-update-fail-p11"
 
 
-def test_self_update_error_no_reason_failed(mod, home):
+def test_self_update_error_no_reason_failed(mod, home, git_mode):
     # changed False, reason None, but an error present → not silent, falls to
     # the generic failure branch.
     _inject_self_update(mod, {
@@ -302,14 +308,17 @@ def test_self_update_error_no_reason_failed(mod, home):
     assert "fetch exploded" in e["evidence"]
 
 
-def test_self_update_maybe_update_raises_is_caught(mod, home):
+def test_self_update_maybe_update_raises_is_caught(mod, home, git_mode):
     _inject_self_update(mod, None, raises=RuntimeError("boom"))
     try:
-        # Must NOT raise; must NOT write a ledger entry.
+        # Must NOT raise; writes one failed ledger row, at most once an hour.
         mod.self_update_pulse(3)
+        mod.self_update_pulse(4)
     finally:
         sys.modules.pop("self_update", None)
-    assert _read_ledger(home) == []
+    (row,) = _read_ledger(home)
+    assert row["outcome"] == "failed"
+    assert row["evidence"] == "self-update crashed: the updater stopped with RuntimeError: boom"
 
 
 # ─── drain_inbox unlink-failure edge ──────────────────────────────────────────

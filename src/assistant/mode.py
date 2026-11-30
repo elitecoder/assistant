@@ -127,6 +127,20 @@ def observer_enabled() -> bool:
     return isinstance(observer, dict) and observer.get("enabled") is True
 
 
+
+def download_updates() -> dict | None:
+    """The self_update block ({} when there's none) while Assistant updates by
+    downloading main, not with git. That's the default: None only when
+    config.json sets self_update.download to false. A missing or unreadable
+    file counts as on."""
+    try:
+        block = _read_config().get("self_update")
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(block, dict):
+        return {}
+    return None if block.get("download") is False else block
+
 # The background jobs that are off until someone turns them on in config.json.
 # `decisions` is the job that turns GitHub and session events into the decision
 # list. The setting is the file only: the dashboard is drawn by a different

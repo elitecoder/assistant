@@ -121,6 +121,38 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 - Press `/` on the Work queue page to search the tab you're on. It matches the
   words on each row, opens collapsed sections that have a match, and clears on
   Escape or a tab switch (td-246).
+- Assistant now updates by downloading main from GitHub, with no git. It's on
+  by default; `"self_update": {"download": false}` in
+  `~/.assistant/config.json` turns it off, and a missing or unreadable file
+  leaves it on. The first pulse, still running from your checkout, makes the
+  first download, moves every service onto `~/.assistant/app/current`, and
+  starts a helper that reloads the pulse itself once that run ends, so the
+  pulse never restarts itself mid-run. `bin/app_update.py --force` makes the
+  switch at once. Assistant then runs from `~/.assistant/app/current`. About
+  once an hour the pulse asks GitHub for main's newest commit and downloads it.
+  It refuses a commit whose archive holds links, or whose files Assistant runs
+  have a conflict marker or Python that won't parse. Otherwise it switches
+  `current`, restarts every running service onto the new folder, and keeps the
+  last version for `app_update.py --rollback`, which holds while main stays on
+  the version you left; `--force` ends the hold and says `ended_hold`. A
+  failed install or restart is tried again on the next run, and a restart that
+  keeps failing shows as a failed update. The Slack session moves to the new
+  folder before it answers its next message. Each update copies files you
+  changed or added in `current`, such as edits through `~/.claude/skills` or
+  the operating guide, into the new version, and stays on the old one while
+  main changes the same file. While it's on, the lessons tool saves Observer
+  and Strategist lessons to `~/.assistant/saved-lessons/`, which updates never touch,
+  and their prompts read them from there; it refuses Assistant repo lessons;
+  semantic memory search uses word matching; and the Slack reactor reinstalls
+  its npm packages after each update, and fails to start then when you're
+  offline. The setup check stops requiring git. See
+  [Update by download, without git](docs/configuration.md#update-by-download-without-git)
+  for what changes while it's on and how to turn it off.
+- When the self-update step itself crashes, in either update mode, the pulse
+  writes a failed row to the ledger once an hour instead of only logging it.
+- The `/back-off`, `/attend`, and `/goal` skills and the Slack session run
+  Assistant's scripts from `~/.claude/bin` or their own folder, not
+  `~/dev/assistant`.
 - Find out why a row is on your Work queue, and what Assistant has done with
   it. Every Open list row, Start here item, email, row waiting for your
   approval and Ready for you result now has a short **Why?** link next to
@@ -350,6 +382,10 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   trailing period out, and only `http`, `https`, and `file` links are made.
 
 ### Fixed
+- When the installer reloads a service whose LaunchAgent file changed, it
+  waits for the old copy to stop before starting the new one, and warns when
+  the service still isn't loaded. Before, a service that took a moment to
+  stop, such as the Work queue, could be left unloaded after an update.
 - In Pro mode, a task Assistant made itself (its id looks like `td-auto-1a2b3c4d`) is started
   again. Before, Assistant opened a session for it, refused to type into it, parked the task and
   paused every other task's start, with a card blaming the session's name. It now types the
