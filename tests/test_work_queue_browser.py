@@ -1485,6 +1485,13 @@ def test_with_agents_shows_each_sent_task_still_going_with_the_steps_assistant_r
         tab.locator('#working li[data-id="td-302"]').get_by_role("button", name="Open workspace").click()
         wait_text(tab, ".toast", "Brought the workspace for td-302 to the front.")
         assert asked == [{"id": "td-302"}]
+        working = "#working .working-list > li"
+        for words in ("queued", "pr open", "nov 20"):
+            tab.locator("#tab-search").fill(words)
+            assert shown(tab, working) == [], f"search skips the steps: {words}"
+        tab.locator("#tab-search").fill("has a pr")
+        assert shown(tab, working) == ["Has a PR (td-303)"]
+        tab.locator("#tab-search").fill("")
 
         doc = json.loads(wq.todo.read_text())
         doc["items"][0].update(status="done", resultAt="2026-11-20T13:00:00+00:00", detail="x\n\nRESULT: Finished it")
@@ -1522,6 +1529,7 @@ def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a
         tab.on("pageerror", lambda exc: errors.append(str(exc)))
         tab.goto(site + "#open-list")
         tab.wait_for_selector("#tab-search", state="visible")
+        tab.wait_for_selector('#ready .ready-list li[data-id="td-101"]', state="attached")
         focused = "document.activeElement.id"
         for mod in ("metaKey", "ctrlKey", "altKey"):
             press_slash(tab, **{mod: True})

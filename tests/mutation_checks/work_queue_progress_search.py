@@ -294,4 +294,11 @@ CHECKS = (
         '(f"When',
         "tests/test_work_queue_server.py::test_a_send_is_a_first_pass_unless_it_says_hands_off",
     ),
+    (
+        "search skips the With agents steps",
+        "work_queue/page.py",
+        ".compose, .task-progress, .fb,",
+        ".compose, .fb,",
+        WITH_AGENTS,
+    ),
 )
