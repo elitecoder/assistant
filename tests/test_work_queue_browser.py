@@ -2076,6 +2076,13 @@ def pressed(tab, thumb: str, on: bool = True) -> None:
     tab.wait_for_selector(f'{thumb}[aria-pressed="{str(on).lower()}"]')
 
 
+def press_nth(tab, n: int, on: bool) -> None:
+    """Click the nth row thumb and wait until its save lands, so the next click isn't dropped while it's busy."""
+    tab.locator(ROW_THUMBS).nth(n).click()
+    tab.wait_for_function("([s, n, v]) => document.querySelectorAll(s)[n].getAttribute('aria-pressed') === v",
+                          arg=[ROW_THUMBS, n, str(on).lower()])
+
+
 def labels(tab, selector: str) -> list[str]:
     return tab.locator(selector).evaluate_all("els => els.map(e => e.textContent)")
 
@@ -2374,9 +2381,9 @@ def test_the_reasons_open_next_to_their_thumb_at_the_top_the_middle_and_the_bott
                 around = [j for j in (i - 1, i + 1) if 0 <= j < 24]
                 for j in around:  # the rows beside it have notes of their own
                     thumbs.nth(j).evaluate(OPEN_AT["middle"])
-                    thumbs.nth(j).click()
+                    press_nth(tab, j, True)
                 tab.locator(".sf-row").nth(i).evaluate(scroll)
-                thumbs.nth(i).click()
+                press_nth(tab, i, True)
                 tab.locator(".sf-row").nth(i).locator(":scope > .sf-main .fb-note button", has_text="Add a reason").click()
                 tab.wait_for_selector(".fb-pop:not([hidden])")
                 tab.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -2391,7 +2398,7 @@ def test_the_reasons_open_next_to_their_thumb_at_the_top_the_middle_and_the_bott
                 tab.keyboard.press("Escape")
                 for j in [i, *around]:
                     thumbs.nth(j).evaluate(OPEN_AT["middle"])
-                    thumbs.nth(j).click()
+                    press_nth(tab, j, False)
                 tab.wait_for_selector(".fb-note", state="detached")
         browser.close()
 
@@ -3060,7 +3067,9 @@ def test_the_why_link_opens_only_on_a_click_and_shows_the_steps_in_order_with_th
         times = tab.locator(f"{box} .why-steps time").evaluate_all("els => els.map(e => e.textContent)")
         assert times[0] == "Today 11:06 am", times  # the reader's own clock, UTC here
         assert all(re.fullmatch(r"(Today|[A-Z][a-z]{2} \d{1,2},) \d{1,2}:\d{2} [ap]m", t) for t in times), times
-        assert any(t.startswith("Nov ") for t in times), "a step from another day names the day"
+        now = time.gmtime()  # the steps after the first are recorded on the real clock, a day other than the page's
+        day = f"{time.strftime('%b', now)} {now.tm_mday}, "
+        assert all(t.startswith(day) for t in times[1:]), ("a step from another day names the day", day, times)
         assert tab.locator(f"{box} .why-foot").inner_text() == (
             "This is everything Assistant has recorded about this item. The record stays on this Mac.")
         assert tab.locator(f"{box} p", has_text="Loading").count() == 0
