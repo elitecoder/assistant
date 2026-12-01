@@ -382,6 +382,11 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   trailing period out, and only `http`, `https`, and `file` links are made.
 
 ### Fixed
+- Two Work queue browser tests no longer fail for reasons outside the page.
+  The Why test failed every run from Dec 1, because it expected "Nov" on
+  steps stamped with the real clock. It now expects today's actual date.
+  The reasons-placement test could fail under load, because it clicked
+  thumbs while a save was still going. It now waits for each save first (td-246).
 - When the installer reloads a service whose LaunchAgent file changed, it
   waits for the old copy to stop before starting the new one, and warns when
   the service still isn't loaded. Before, a service that took a moment to
