@@ -64,8 +64,8 @@ CHECKS = (
     (
         "Gmail's categories come from its own search",
         IMAP,
-        '                        out[uid]["labels"].add(f"CATEGORY_{category.upper()}")',
-        '                        pass',
+        '                    out[uid]["labels"].add(f"CATEGORY_{category.upper()}")',
+        '                    pass',
         IN + "test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data",
     ),
     (
