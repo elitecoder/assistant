@@ -32,8 +32,7 @@ jobs:
         run: |
           uv venv --python 3.13
           uv python install 3.11
-          uv pip install pytest==9.1.1 pytest-cov==7.1.0 coverage==7.16.1 playwright==1.63.0 \
-            icalendar==7.3.0 recurring-ical-events==3.8.2
+          uv pip install pytest==9.1.1 pytest-cov==7.1.0 coverage==7.16.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2
           npm --prefix tests ci --no-audit --no-fund
           uv run --no-sync python -m playwright install chromium
       - name: Run tests with Python and Work queue page coverage
@@ -113,8 +112,7 @@ jobs:
           sudo apt-get install -y -q zsh
           uv venv --python 3.13
           uv python install 3.11
-          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0 \
-            icalendar==7.3.0 recurring-ical-events==3.8.2
+          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2
           uv run --no-sync python -m playwright install --with-deps chromium
       - name: Prove critical regression tests catch broken behavior
         run: |

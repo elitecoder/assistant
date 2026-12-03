@@ -214,6 +214,13 @@ def test_putting_a_trashed_conversation_back_is_linked_to_the_trash_it_reverses(
     assert (untrash["class"], untrash["undoes"], untrash["verified"]) == ("gmail.untrash", trash["id"], True)
 
 
+def test_a_restore_that_leaves_the_mail_outside_the_inbox_is_not_verified(wq, mail):
+    mail.restore_to_inbox = False
+    out = server.apply_gmail(gmail_job(ids=mids(mail, trash=True), undo=True))
+    assert (out["g1"]["status"], out["g1"]["verified"]) == ("undone", False)
+    assert mail.messages[0].folder != TRASH and "\\Inbox" not in mail.messages[0].labels
+
+
 def test_putting_back_a_conversation_the_ledger_never_trashed_still_runs_unlinked(wq, mail):
     assert server.apply_gmail(gmail_job(ids=mids(mail, trash=True), undo=True))["g1"]["status"] == "undone"
     assert recorded(wq)[0]["undoes"] == ""

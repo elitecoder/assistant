@@ -156,6 +156,27 @@ def test_a_fetch_answer_parses_labels_flags_dates_and_bodies():
     assert gmail_imap.label_ids({"labels": set(), "flags": {"\\Seen", "\\Flagged"}}) == {"STARRED"}
 
 
+@pytest.mark.parametrize("omit", ["X-GM-THRID", "X-GM-MSGID", "INTERNALDATE"])
+def test_an_answer_that_leaves_out_a_messages_ids_or_date_is_an_error(mail, omit):
+    mail.add(subject="Hi").omit = (omit,)
+    with pytest.raises(tools.SourceError, match=f"Gmail left out a message's ids or date for {ACCT}"):
+        gmail.rows(ACCT)
+
+
+def test_a_date_gmail_sends_that_cant_be_read_is_an_error():
+    with pytest.raises(tools.SourceError, match="Gmail sent a date it can't read: 'yesterday'"):
+        gmail_imap.parse_fetch([b'1 (UID 7 INTERNALDATE "yesterday")'])
+
+
+def test_a_change_in_a_folder_opened_read_only_is_refused(mail):
+    m = mail.add(subject="Hi")
+    with gmail_imap.Gmail(ACCT) as box:
+        box.open(gmail_imap.ALL)
+        with pytest.raises(gmail_imap.Refused, match="READ-ONLY"):
+            box.store([m.uid], "-", "INBOX")
+    assert "\\Inbox" in m.labels
+
+
 def test_uids_go_as_ranges_and_ids_must_be_gmails_hex_ids():
     assert gmail_imap.uid_set([9, 1, 2, 3, 7, 3]) == "1:3,7,9" and gmail_imap.uid_set([4]) == "4"
     assert gmail_imap.any_of("X-GM-THRID", [1, 2, 3]) == ["OR", "X-GM-THRID", "1", "OR", "X-GM-THRID", "2",

@@ -269,7 +269,7 @@ def test_archive_acts_on_the_whole_thread_then_confirms_every_message_left_the_i
     out = json.loads(body)
     assert code == 200 and (out["key"], out["action"]) == (KEY, "archive")
     assert all("\\Inbox" not in m.labels for m in made) and "\\Seen" not in made[0].flags
-    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[2].uid} -X-GM-LABELS ("\\\\Inbox")']
+    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[2].uid} -X-GM-LABELS (\\Inbox)']
     assert mail.commands("SELECT") == ['SELECT "[Gmail]/All Mail"']
     assert out["marks"][MARK]["state"] == "done" and json.loads((wq.data / "marks.json").read_text())[MARK]["state"] == "done"
     assert set(json.loads((wq.data / "mail-actions.json").read_text())[KEY]) == {"archived"}
@@ -294,7 +294,7 @@ def test_undo_moves_an_archived_thread_back_to_the_inbox_and_shows_it_again(wq, 
     assert code == 200 and MARK not in out["marks"] and "https://keep/me" in out["marks"]
     assert out["mail"] == {KEY: {"read": "t"}, "gmail:other": {"read": "t"}}
     assert all("\\Inbox" in m.labels for m in made)
-    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[1].uid} +X-GM-LABELS ("\\\\Inbox")']
+    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[1].uid} +X-GM-LABELS (\\Inbox)']
 
 
 def fail_after_the_change(mail, how):
@@ -315,6 +315,13 @@ def test_a_read_back_that_fails_is_never_reported_as_archived(wq, mail, how):
         "error": "Gmail may have made the change, but reading it back failed, so it isn't confirmed"})
     assert "\\Inbox" not in made[0].labels, "Gmail did make it"
     assert not (wq.data / "marks.json").exists() and not (wq.data / "mail-actions.json").exists()
+
+
+def test_a_read_back_that_leaves_out_a_messages_ids_is_not_confirmed(wq, mail):
+    made = convo(mail, ["INBOX"])
+    mail.before["STORE"] = lambda: setattr(made[0], "omit", ("X-GM-THRID",))
+    assert server.gmail_action({"key": KEY, "action": "archive"}) == (502, {
+        "error": "Gmail may have made the change, but reading it back failed, so it isn't confirmed"})
 
 
 def test_a_message_that_still_has_the_label_or_arrived_since_the_refresh_fails_the_check(wq, mail):

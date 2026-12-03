@@ -1693,7 +1693,7 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         tab.locator(f"{em('g-act')} .em-undo").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === 'Moved back to your Gmail inbox.')")
         tab.wait_for_function("t => !document.querySelector(t).classList.contains('em-gone')", arg=em("g-act"))
-        assert mail.commands("STORE")[-1] == f'UID STORE {made["g-act"].uid} +X-GM-LABELS ("\\\\Inbox")'
+        assert mail.commands("STORE")[-1] == f'UID STORE {made["g-act"].uid} +X-GM-LABELS (\\Inbox)'
         assert "\\Inbox" in made["g-act"].labels and "\\Seen" not in made["g-act"].flags
         tab.route("**/api/mark", lambda route: route.fulfill(status=500, body="nope"))
         tab.locator(f"{em('o-act')} .em-undo").click()

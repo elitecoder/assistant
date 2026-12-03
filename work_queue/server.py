@@ -622,7 +622,7 @@ def apply_gmail(jobs) -> dict:
                             else {"status": "error", "error": str(exc), "at": now()})
                 continue
             verified = read is not None and all(
-                (labels := read.get(mid)) is not None and ("TRASH" in labels) != undo for mid in ids)
+                (labels := read.get(mid)) is not None and ("INBOX" if undo else "TRASH") in labels for mid in ids)
             finish_effect(ef, "done", verified=verified)
         out[key] = {"status": "undone" if undo else "done", "verified": verified, "at": now()}
     return out

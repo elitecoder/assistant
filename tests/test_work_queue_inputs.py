@@ -251,6 +251,15 @@ def test_headers_in_raw_utf8_or_encoded_words_read_as_gmail_shows_them(mail):
         "Café réunion", "Jörg Müller", "jorg@example.de", ["Ana Lée <me@example.com>"], "À bientôt")
 
 
+def test_addresses_read_as_they_were_written(mail):
+    shop = mail.add(subject="Receipt", frm="bob@shop.com <bob@shop.com>", to="Shop.com <me@example.com>")
+    note = mail.add(subject="Groceries", frm=f"{ACCT} <{ACCT}>")
+    rows = {r["tid"]: r for r in gmail.rows(ACCT)}
+    assert (rows[shop.tid]["from"], rows[shop.tid]["addr"], rows[shop.tid]["to"]) == (
+        "bob@shop.com", "bob@shop.com", ["Shop.com <me@example.com>"])
+    assert rows[note.tid]["group"] == "unread" and rows[note.tid]["addr"] == ACCT, "a note to yourself is still yours"
+
+
 def test_a_long_message_is_read_only_up_to_its_first_256_kb(mail):
     big = mail.add(subject="Big", body="Start of the note\n" + "x" * 400000)
     row = gmail.rows(ACCT)[0]

@@ -2,8 +2,10 @@
 
 FakeGmail listens on 127.0.0.1 and speaks the part of IMAP the Work queue uses, with Gmail's extensions: LOGIN, LIST,
 SELECT and EXAMINE, and UID SEARCH, FETCH, STORE, and MOVE. Its mail lives in memory, in two folders: All Mail and
-Trash. Each Msg can refuse a change (`refuse`), answer OK and change nothing (`stuck`), or the server can hang up on
-a command (`hangup`). `before` runs a function before a command, and `log` keeps every command, without the password.
+Trash. Like Gmail, it writes system labels such as \\Inbox unquoted, puts UID after a message's body, and refuses a
+change in a folder opened read-only. Each Msg can refuse a change (`refuse`), answer OK and change nothing (`stuck`), or
+leave items out of a FETCH answer (`omit`); the server can hang up on a command (`hangup`), and a restore from Trash
+can land outside the inbox (`restore_to_inbox`). `before` runs a function before a command, and `log` keeps every command, without the password.
 
 `fake_security` writes a `security` that keeps items in a JSON file next to it, and logs only its arguments.
 """
@@ -45,6 +47,7 @@ class Msg:
     folder: str = ALL_MAIL
     refuse: str = ""
     stuck: bool = False
+    omit: tuple = ()
 
     @property
     def mid(self) -> str:
@@ -94,6 +97,7 @@ class FakeGmail:
         self.refuse: dict[str, str] = {}
         self.hangup: set[str] = set()
         self.before: dict[str, object] = {}
+        self.restore_to_inbox = True
         self.next_uid, self.next_id = 100, 0x18c0000000000000
         self.folders = (("\\HasNoChildren", "INBOX"), ("\\All \\HasNoChildren", ALL_MAIL),
                         ("\\HasNoChildren \\Trash", TRASH))
@@ -137,7 +141,7 @@ class FakeGmail:
         class Handler(socketserver.StreamRequestHandler):
             def setup(self):
                 super().setup()
-                self.folder = None
+                self.folder, self.readonly = None, True
 
             def send(self, line: str | bytes):
                 self.wfile.write(line if isinstance(line, bytes) else line.encode() + b"\r\n")
@@ -201,7 +205,7 @@ class FakeGmail:
                 if name not in (ALL_MAIL, TRASH, "INBOX"):
                     self.send(f"{tag} NO [NONEXISTENT] Unknown Mailbox: {name}")
                     return
-                self.folder = name
+                self.folder, self.readonly = name, readonly
                 self.send(f"* {len(self.here())} EXISTS")
                 self.ok(tag, f"[{'READ-ONLY' if readonly else 'READ-WRITE'}] {name} selected. (Success)")
 
@@ -261,13 +265,14 @@ class FakeGmail:
             def do_fetch(self, tag, args):
                 spec, _, items = args.partition(" ")
                 for m in [m for m in self.here() if m.uid in self.in_set(spec)]:
-                    head = [f"UID {m.uid}"]
+                    head = []
                     if "X-GM-MSGID" in items:
                         head.append(f"X-GM-MSGID {m.msgid}")
                     if "X-GM-THRID" in items:
                         head.append(f"X-GM-THRID {m.thrid}")
                     if "X-GM-LABELS" in items:
-                        head.append("X-GM-LABELS (" + " ".join(imap_quote(x) for x in sorted(m.labels)) + ")")
+                        head.append("X-GM-LABELS (" + " ".join(x if x.startswith("\\") else imap_quote(x)
+                                                               for x in sorted(m.labels)) + ")")
                     if "FLAGS" in items:
                         head.append("FLAGS (" + " ".join(sorted(m.flags)) + ")")
                     if "INTERNALDATE" in items:
@@ -283,14 +288,19 @@ class FakeGmail:
                         name, body = "BODY[]", m.raw
                     if body is not None and "BODY.PEEK[" not in items:
                         m.flags.add("\\Seen")  # Gmail marks a message read when you fetch it without PEEK
+                    head = [h for h in head if h.split()[0] not in m.omit]
                     text = f"* {self.seq(m)} FETCH (" + " ".join(head)
                     if body is None:
-                        self.send(text + ")")
+                        self.send(f"{text} UID {m.uid})".replace("( ", "("))
                     else:
-                        self.send(f"{text} {name} {{{len(body)}}}".encode() + b"\r\n" + body + b")\r\n")
+                        self.send(f"{text} {name} {{{len(body)}}}".replace("( ", "(").encode() + b"\r\n" + body
+                                  + f" UID {m.uid})".encode() + b"\r\n")
                 self.ok(tag, "FETCH completed (Success)")
 
             def chosen(self, tag, spec) -> list[Msg] | None:
+                if self.readonly:
+                    self.send(f"{tag} NO [READ-ONLY] The folder is open read-only")
+                    return None
                 found = [m for m in self.here() if m.uid in self.in_set(spec)]
                 if refused := next((m.refuse for m in found if m.refuse), ""):
                     self.send(f"{tag} NO {refused}")
@@ -324,7 +334,7 @@ class FakeGmail:
                     if where == TRASH:
                         m.folder, m.labels = TRASH, m.labels - {"\\Inbox"}
                     else:
-                        m.folder, m.labels = ALL_MAIL, m.labels | {"\\Inbox"}
+                        m.folder, m.labels = ALL_MAIL, m.labels | ({"\\Inbox"} if fake.restore_to_inbox else set())
                 self.ok(tag, "MOVE completed (Success)")
 
         return Handler

@@ -9,6 +9,7 @@ rest of the Work queue sorts and checks mail the way it always has.
 """
 from __future__ import annotations
 
+import contextlib
 import imaplib
 import re
 from datetime import datetime
@@ -137,8 +138,11 @@ def parse_fetch(data) -> dict[int, dict]:
         if flags := FLAGS.search(head):
             found["flags"] = set(flags.group(1).decode().split())
         if when := WHEN.search(head):
-            found["date"] = int(datetime.strptime(when.group(1).decode().strip(), "%d-%b-%Y %H:%M:%S %z")
-                                .timestamp() * 1000)
+            try:
+                found["date"] = int(datetime.strptime(when.group(1).decode().strip(), "%d-%b-%Y %H:%M:%S %z")
+                                    .timestamp() * 1000)
+            except ValueError as exc:
+                raise tools.SourceError(f"Gmail sent a date it can't read: {when.group(1).decode()!r}") from exc
         if body is not None:
             found["body"] = body
     return out
@@ -200,7 +204,8 @@ class Gmail:
         try:
             conn.logout()
         except (imaplib.IMAP4.error, OSError):
-            conn.shutdown()
+            with contextlib.suppress(OSError):
+                conn.shutdown()
 
     def run(self, what: str, call, *args):
         """The data of an IMAP command that must answer OK. SourceError, saying what failed, otherwise."""
@@ -245,6 +250,8 @@ class Gmail:
     def meta(self, uids) -> dict[int, dict]:
         """Each message's ids, date, and labels, with its Gmail category from one search per category."""
         found = self.fetch(uids, "UID X-GM-MSGID X-GM-THRID X-GM-LABELS FLAGS INTERNALDATE")
+        if short := [uid for uid, m in found.items() if not {"msgid", "thrid", "date"} <= m.keys()]:
+            raise tools.SourceError(f"Gmail left out a message's ids or date for {self.account} (UID {short[0]})")
         out = {uid: {"id": format(m["msgid"], "x"), "threadId": format(m["thrid"], "x"), "date": m["date"],
                      "labels": label_ids(m)} for uid, m in found.items()}
         listed = sorted(out)
@@ -274,7 +281,7 @@ class Gmail:
         if label == "UNREAD":
             item, value = ("-FLAGS" if sign == "+" else "+FLAGS"), "(\\Seen)"
         else:
-            item, value = f"{sign}X-GM-LABELS", f"({quote(next(k for k, v in SYSTEM.items() if v == label))})"
+            item, value = f"{sign}X-GM-LABELS", f"({next(k for k, v in SYSTEM.items() if v == label)})"
         self.change(f"changing {label}", "STORE", uid_set(uids), item, value)
 
     def move(self, uids, flag: str) -> None:

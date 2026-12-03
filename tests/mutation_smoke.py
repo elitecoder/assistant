@@ -1560,7 +1560,7 @@ CHECKS = (
     (
         'Gmail apply reports what it reads back',
         'work_queue/server.py',
-        '            verified = read is not None and all(\n                (labels := read.get(mid)) is not None and ("TRASH" in labels) != undo for mid in ids)\n',
+        '            verified = read is not None and all(\n                (labels := read.get(mid)) is not None and ("INBOX" if undo else "TRASH") in labels for mid in ids)\n',
         '            verified = True\n',
         'tests/test_work_queue_server.py::test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_reads_back',
     ),
@@ -5816,8 +5816,8 @@ CHECKS = (
     (
         'the mutation job installs coverage, which the coverage gate\'s own tests import',
         '.github/workflows/quality.yml',
-        '          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0\n',
-        '          uv pip install pytest==9.1.1 playwright==1.63.0\n',
+        '          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2\n',
+        '          uv pip install pytest==9.1.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2\n',
         'tests/test_mutation_shards.py::test_the_mutation_job_installs_what_the_tests_it_runs_import',
     ),
 )

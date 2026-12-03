@@ -21,7 +21,8 @@ import html
 import re
 from datetime import datetime
 from email import message_from_bytes, policy
-from email.message import EmailMessage, Message
+from email.message import Message
+from email.policy import Compat32
 
 from work_queue import config, gmail_imap, tools
 
@@ -44,15 +45,29 @@ PEEK = 262144
 LIMIT = 1000
 
 
-def parsed(raw: bytes) -> EmailMessage:
-    """A message whose headers read as Gmail's web page shows them: unfolded, with encoded words and raw UTF-8
-    decoded."""
-    return message_from_bytes(raw, policy=policy.default)
+class AsSent(Compat32):
+    """compat32, except that a header comes back exactly as Gmail sent it, raw 8-bit bytes and all."""
+
+    def header_fetch_parse(self, name, value):
+        return value
+
+
+AS_SENT = AsSent()
+# A header name policy.default doesn't know reads as plain text: it decodes encoded words and raw UTF-8, and leaves
+# addresses as they were written.
+AS_TEXT = "x-work-queue-text"
+
+
+def parsed(raw: bytes) -> Message:
+    return message_from_bytes(raw, policy=AS_SENT)
 
 
 def header(msg: Message, name: str) -> str:
+    """A header's value as Gmail's web page shows it: unfolded, with encoded words and raw UTF-8 decoded."""
     value = msg.get(name)
-    return "" if value is None else str(value)
+    if value is None:
+        return ""
+    return str(policy.default.header_factory(AS_TEXT, re.sub(r"\r?\n(?=[ \t])", "", value)))
 
 
 def part_text(part: Message) -> str:
