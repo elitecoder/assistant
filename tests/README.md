@@ -164,7 +164,7 @@ the mutations; `--name` and the shards do.
 | `test_purge_stale_awaiting.py` | `bin/purge-stale-awaiting.py` drop predicates: closed workspaces, done TODOs, cmux-down safety. |
 | `test_build_ws_context.py` | `bin/build-ws-context.py` mechanical signals: `agent_status`, transcript-path resolution, no PR data leaks into output, protected-workspace flag. |
 | `test_no_close_workspace.py` | Regression-pin: no production code path shells out `cmux close-workspace`. |
-| `test_work_queue_*.py` | The Work queue: server routes and apply, each source against fake `gh`, `gog`, `npx`, and `uv`, `sources.json` driving the refresh, the setup CLI, the installer in its sandbox, and the Pro mode gate. |
+| `test_work_queue_*.py` | The Work queue: server routes and apply, each source against fake `gh`, `npx`, `uv`, and `security`, Gmail against a fake IMAP server (`fake_gmail.py`), `sources.json` driving the refresh, the setup CLI, the installer in its sandbox, and the Pro mode gate. |
 | `test_work_queue_triage.py` | The Work queue's model triage with the model faked at its seam: the row schema, the injection fence and secret scrub, the cache, Start here and marks, Since last night counts, budget, deadline, and failure notes, the default mode gate, and the real call against a fake `claude` in the temporary `HOME`. |
 
 The `wq` fixture in `work_queue_fakes.py` replaces triage's model call with one

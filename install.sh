@@ -1059,7 +1059,13 @@ else
     python3 "$WQ_SETUP" status | sed 's/^/    /' || true
     for wq_source in $(python3 "$WQ_SETUP" unlinked); do
         if prompt_yn "Link $wq_source to the Work queue? [y/N] "; then
-            python3 "$WQ_SETUP" link "$wq_source" | sed 's/^/    /' || true
+            if [[ "$wq_source" == "gmail" || "$wq_source" == "calendar" ]]; then
+                # It prints the steps to get the account's app password or secret iCal address, then asks for the
+                # account and the secret on this terminal, so its output isn't piped.
+                python3 "$WQ_SETUP" link "$wq_source" || true
+            else
+                python3 "$WQ_SETUP" link "$wq_source" | sed 's/^/    /' || true
+            fi
         fi
     done
 fi

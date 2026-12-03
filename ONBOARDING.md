@@ -207,11 +207,13 @@ haven't linked yet. Link or check them yourself anytime:
 
 ```bash
 ./bin/work-queue-setup.py status
-./bin/work-queue-setup.py link gmail      # or slack, calendar, outlook, github
+./bin/work-queue-setup.py link gmail --account you@gmail.com   # asks for an app password
+./bin/work-queue-setup.py link slack      # or calendar --account you@gmail.com, outlook, github
 ./bin/work-queue-setup.py check
 ```
 
-See [docs/work-queue.md](docs/work-queue.md).
+Gmail needs a Google app password and Calendar its secret iCal address;
+[docs/work-queue.md](docs/work-queue.md#gmail-app-password) has the steps.
 
 ### OPTIONAL — cross-machine memory
 
