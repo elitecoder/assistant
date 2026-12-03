@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from fake_gmail import ACCT, PASSWORD, fake_security, keychain_items, mail  # noqa: F401
+from test_work_queue_google import URL, calendar, ics, pacific  # noqa: F401
+from work_queue import keychain
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
@@ -17,8 +20,19 @@ spec = importlib.util.spec_from_file_location("work_queue_setup", REPO / "bin/wo
 setup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup)
 
-GOG_ACCOUNTS = {"accounts": [{"email": "a@example.com", "services": ["gmail", "calendar"]},
-                             {"email": "b@example.com", "services": ["calendar"]}]}
+
+
+def typed(monkeypatch, *answers, prompts=None):
+    """Answer each getpass prompt in turn, and keep the prompts."""
+    left = list(answers)
+
+    def ask(prompt):
+        if prompts is not None:
+            prompts.append(prompt)
+        if not left:
+            raise EOFError
+        return left.pop(0)
+    monkeypatch.setattr(setup.getpass, "getpass", ask)
 
 
 def run(capsys, *argv) -> tuple[int, list[str]]:
@@ -27,39 +41,118 @@ def run(capsys, *argv) -> tuple[int, list[str]]:
 
 
 def test_status_says_what_each_source_needs_without_signing_in(wq, capsys):
-    fake_tool(wq.bin, "gog", [])
-    wq.sources({"gmail": {"accounts": ["a@example.com"]}, "github": {"host": "ghe.example.com"}})
+    fake_security(wq.bin, {(keychain.GMAIL, "a@example.com"): PASSWORD, (keychain.CALENDAR, "a@example.com"): URL})
+    fake_tool(wq.bin, "uv", [])
+    wq.sources({"gmail": {"accounts": ["a@example.com"]}, "github": {"host": "ghe.example.com"},
+                "calendar": {"accounts": ["a@example.com", "b@example.com", "c@example.com"]}})
     code, lines = run(capsys, "status")
     assert code == 0 and lines == [
         "Slack: not linked. Run bin/work-queue-setup.py link slack",
         "Gmail: linked (a@example.com)",
-        "Calendar: not linked. Run bin/work-queue-setup.py link calendar",
+        "Calendar: linked (a@example.com, b@example.com, c@example.com), but b@example.com has no secret iCal address in "
+        "your Keychain. Run bin/work-queue-setup.py link calendar --account b@example.com; c@example.com has no secret "
+        "iCal address in your Keychain. Run bin/work-queue-setup.py link calendar --account c@example.com",
         "Outlook: not linked. Run bin/work-queue-setup.py link outlook",
         "GitHub: tool missing. Install the GitHub CLI (https://cli.github.com/)"]
-    assert calls(wq.bin, "gog") == []
+    assert calls(wq.bin, "uv") == [] and all(" -w" not in c for c in calls(wq.bin, "security")), "no secret is read"
+    (wq.bin / "security").unlink()
+    assert run(capsys, "status")[1][1] == ("Gmail: tool missing. Gmail and Calendar keep their secrets in the macOS "
+                                           "Keychain, so they work only on a Mac")
 
 
-def test_link_gmail_and_calendar_find_signed_in_google_accounts(wq, capsys):
-    fake_tool(wq.bin, "gog", [("auth list", GOG_ACCOUNTS), ("gmail messages search", {"messages": []}),
-                              ("calendar events", {"events": []})])
-    assert run(capsys, "link", "gmail") == (0, ["Gmail: linked (a@example.com)"])
-    assert run(capsys, "link", "calendar") == (0, ["Calendar: linked (a@example.com, b@example.com)"])
-    assert wq.saved_sources() == {"gmail": {"accounts": ["a@example.com"]},
-                                  "calendar": {"accounts": ["a@example.com", "b@example.com"]}}
-    assert "gmail messages search in:inbox --max 1 -a a@example.com -j" in calls(wq.bin, "gog")
-    assert run(capsys, "link", "gmail", "--account", "c@example.com", "--account", "d@example.com")[0] == 0
-    assert wq.saved_sources()["gmail"] == {"accounts": ["c@example.com", "d@example.com"]}
+def test_link_gmail_asks_for_each_app_password_probes_it_then_keeps_it_in_the_keychain(wq, mail, capsys, monkeypatch):
+    fake_security(wq.bin)
+    wq.sources({})
+    prompts = []
+    typed(monkeypatch, "ABCD efgh ijkl mnop", prompts=prompts)
+    code, lines = run(capsys, "link", "gmail", "--account", ACCT)
+    assert code == 0 and lines[-1] == f"Gmail: linked ({ACCT})"
+    assert lines[1] == f"1. Turn on 2-Step Verification for {ACCT}: https://myaccount.google.com/signinoptions/twosv"
+    assert "https://myaccount.google.com/apppasswords" in lines[2] and len(lines) == 6
+    assert prompts == [f"App password for {ACCT}: "]
+    assert keychain_items(wq.bin) == {(keychain.GMAIL, ACCT): PASSWORD}
+    assert wq.saved_sources() == {"gmail": {"accounts": [ACCT]}}
+    assert mail.commands("EXAMINE") and not mail.commands("STORE") and not mail.commands("SELECT")
+    assert PASSWORD not in "\n".join(lines + calls(wq.bin, "security")) + json.dumps(wq.saved_sources())
+
+
+def test_linking_another_account_keeps_the_first_and_with_no_account_links_the_saved_ones(wq, mail, capsys, monkeypatch):
+    fake_security(wq.bin)
+    wq.sources({"gmail": {"accounts": ["old@example.com"]}})
+    typed(monkeypatch, PASSWORD)
+    assert run(capsys, "link", "gmail", "--account", ACCT)[1][-1] == f"Gmail: linked ({ACCT})"
+    assert wq.saved_sources() == {"gmail": {"accounts": ["old@example.com", ACCT]}}
+    wq.sources({"gmail": {"accounts": [ACCT]}})
+    typed(monkeypatch, PASSWORD)
+    assert run(capsys, "link", "gmail")[1][-1] == f"Gmail: linked ({ACCT})", "the saved account, linked again"
+    wq.sources({})
+    monkeypatch.setattr("builtins.input", lambda prompt: ACCT)
+    typed(monkeypatch, PASSWORD)
+    assert run(capsys, "link", "gmail")[1][-1] == f"Gmail: linked ({ACCT})", "with nothing saved it asks for the account"
+
+
+@pytest.mark.parametrize("answers, message", [
+    (["not-a-password"], "Gmail: me@example.com isn't linked: that isn't an app password: Google shows 16 letters, "
+                         "like abcd efgh ijkl mnop"),
+    (["wrongwrongwrongw"], "Gmail: needs sign-in (Gmail didn't accept the app password for me@example.com "
+                           "([AUTHENTICATIONFAILED] Invalid credentials (Failure)). Create a new app password, then run "
+                           "bin/work-queue-setup.py link gmail --account me@example.com)."),
+    ([], "Gmail: nothing typed for me@example.com, so nothing changed"),
+])
+def test_a_gmail_link_that_fails_keeps_nothing(wq, mail, capsys, monkeypatch, answers, message):
+    fake_security(wq.bin)
+    wq.sources({})
+    typed(monkeypatch, *answers)
+    code, lines = run(capsys, "link", "gmail", "--account", ACCT)
+    assert code == 1 and lines[-1].startswith(message)
+    assert keychain_items(wq.bin) == {} and wq.saved_sources() == {}
+    assert "wrongwrong" not in "\n".join(lines + calls(wq.bin, "security"))
+
+
+def test_a_link_with_no_account_given_changes_nothing(wq, capsys, monkeypatch):
+    fake_security(wq.bin)
+    for answer in ("", EOFError):
+        def ask(prompt, answer=answer):
+            if answer is EOFError:
+                raise EOFError
+            return answer
+        monkeypatch.setattr("builtins.input", ask)
+        code, lines = run(capsys, "link", "calendar")
+        assert code == 1 and lines == ["Calendar: no account given, so nothing changed. "
+                                       f"{setup.SIGN_IN['calendar']}"]
+    assert not (wq.home / ".assistant/work-queue/sources.json").exists()
+
+
+def test_link_calendar_asks_for_the_secret_ical_address_and_probes_it(wq, calendar, capsys, monkeypatch):
+    fake_security(wq.bin)
+    calendar["ics"] = ics()
+    typed(monkeypatch, "  " + URL + "\n")
+    code, lines = run(capsys, "link", "calendar", "--account", ACCT)
+    assert code == 0 and lines[-1] == f"Calendar: linked ({ACCT})"
+    assert "Secret address in iCal format" in lines[3]
+    assert keychain_items(wq.bin) == {(keychain.CALENDAR, ACCT): URL} and calendar["urls"] == [URL]
+    assert "private-" not in "\n".join(lines + calls(wq.bin, "security") + calls(wq.bin, "uv"))
+    typed(monkeypatch, "https://evil.example/calendar.ics")
+    code, lines = run(capsys, "link", "calendar", "--account", "b@example.com")
+    assert code == 1 and lines[-1] == ("Calendar: b@example.com isn't linked: that isn't a secret iCal address: it starts "
+                                       "with https://calendar.google.com/calendar/ical/")
+    assert wq.saved_sources() == {"calendar": {"accounts": [ACCT]}} and calendar["urls"] == [URL]
+
+
+def test_unlinking_one_google_account_removes_its_secret_and_keeps_the_others(wq, capsys):
+    fake_security(wq.bin, {(keychain.GMAIL, "a@example.com"): PASSWORD, (keychain.GMAIL, "b@example.com"): PASSWORD,
+                           (keychain.CALENDAR, "a@example.com"): URL})
+    wq.sources({"gmail": {"accounts": ["a@example.com", "b@example.com"]}, "calendar": {"accounts": ["a@example.com"]}})
+    assert run(capsys, "unlink", "gmail", "--account", "a@example.com") == (0, [
+        "Gmail: unlinked a@example.com, and removed its Gmail app password from your Keychain. Still linked: b@example.com"])
+    assert keychain_items(wq.bin) == {(keychain.GMAIL, "b@example.com"): PASSWORD,
+                                      (keychain.CALENDAR, "a@example.com"): URL}
+    assert run(capsys, "unlink", "gmail") == (0, ["Gmail: unlinked"])
+    assert run(capsys, "unlink", "calendar") == (0, ["Calendar: unlinked"])
+    assert keychain_items(wq.bin) == {} and wq.saved_sources() == {}
 
 
 def test_a_failed_link_prints_the_fix_and_saves_nothing(wq, capsys):
-    code, lines = run(capsys, "link", "gmail")
-    assert code == 1 and lines == ["Gmail: tool missing. Install the gog CLI (https://gogcli.sh, or brew install "
-                                   "steipete/tap/gogcli), then run: gog auth credentials <client-secret.json>, then "
-                                   "gog auth add <you@example.com>"]
-    fake_tool(wq.bin, "gog", [("auth list", {"accounts": [{"email": "b@example.com", "services": ["calendar"]}]})])
-    code, lines = run(capsys, "link", "gmail")
-    assert code == 1 and lines == ["Gmail: needs sign-in (No Google account in gog has gmail access). "
-                                   "Run gog auth add you@example.com, then bin/work-queue-setup.py link gmail"]
     fake_tool(wq.bin, "gh", [("api user", {"exit": 1, "stderr": "not logged in"})])
     code, lines = run(capsys, "link", "github")
     assert code == 1 and lines[0].startswith("GitHub: needs sign-in (gh api user failed: not logged in). Run gh auth login")
@@ -67,16 +160,16 @@ def test_a_failed_link_prints_the_fix_and_saves_nothing(wq, capsys):
 
 
 def test_a_tools_long_error_keeps_its_first_sentence_on_one_line(wq, capsys):
-    error = "Error: the client ID JSON is missing.\n" + "\n".join(f"  detail line {n}" for n in range(60))
+    error = "Error: the token is missing.\n" + "\n".join(f"  detail line {n}" for n in range(60))
     assert len(error) > 600
-    fake_tool(wq.bin, "gog", [("auth list", GOG_ACCOUNTS), ("gmail messages", {"exit": 1, "stderr": error})])
-    code, lines = run(capsys, "link", "gmail")
+    fake_tool(wq.bin, "gh", [("api user", {"exit": 1, "stderr": error})])
+    code, lines = run(capsys, "link", "github")
     assert code == 1 and len(lines) == 1
     detail = lines[0][lines[0].index("(") + 1:lines[0].index("). ")]
-    assert detail.startswith("gog gmail messages failed: Error: the client ID JSON is missing. detail line 0 detail line 1")
+    assert detail.startswith("gh api user failed: Error: the token is missing. detail line 0 detail line 1")
     flat = " ".join(error.split())
-    assert detail == "gog gmail messages failed: " + flat[:300 - len("detail line 59") - 3].rstrip() + " … detail line 59"
-    assert len(detail) <= len("gog gmail messages failed: ") + 300 and "\n" not in detail and "  " not in detail
+    assert detail == "gh api user failed: " + flat[:300 - len("detail line 59") - 3].rstrip() + " … detail line 59"
+    assert len(detail) <= len("gh api user failed: ") + 300 and "\n" not in detail and "  " not in detail
 
 
 def test_a_gh_error_with_a_line_break_prints_one_line(wq, capsys):
@@ -91,16 +184,6 @@ def test_any_source_error_with_a_line_break_prints_one_line(wq, capsys):
     code, lines = run(capsys, "link", "outlook")
     assert code == 1 and lines == [f"Outlook: needs sign-in (Work IQ couldn't read /me: Sign-in expired. Run workiq again.). "
                                    f"{setup.SIGN_IN['outlook']}"]
-
-
-def test_missing_google_client_credentials_say_to_add_them_first(wq, capsys):
-    fake_tool(wq.bin, "gog", [("auth list", {"exit": 1, "stderr": "OAuth client credentials missing\nrun gog auth credentials"})])
-    for source in ("gmail", "calendar"):
-        code, lines = run(capsys, "link", source)
-        assert code == 1 and lines == [
-            f"{setup.LABELS[source]}: needs sign-in (gog auth list failed: OAuth client credentials missing run gog auth "
-            f"credentials). Run gog auth credentials <client-secret.json> first, then gog auth add <you@example.com>, "
-            f"then bin/work-queue-setup.py link {source}"]
 
 
 def test_slack_reports_a_missing_uv_before_asking_for_a_token(wq, capsys):
@@ -156,17 +239,18 @@ def test_link_slack_reads_the_workspace_from_your_token_and_signs_in_the_browser
     assert "xoxp-secret-value" not in json.dumps(wq.saved_sources()) + capsys.readouterr().out + signin
 
 
-def test_check_probes_each_linked_source_and_unlink_removes_it(wq, capsys):
+def test_check_probes_each_linked_source_and_unlink_removes_it(wq, mail, capsys):
     fake_tool(wq.bin, "gh", [("api user", "octo\n")])
-    fake_tool(wq.bin, "gog", [("gmail messages", {"messages": []}), ("calendar", {"exit": 1, "stderr": "token expired"})])
     fake_tool(wq.bin, "npx", [("", {"mail": "me@corp.example"})])
     fake_tool(wq.bin, "uv", [("list", {"ok": True, "items": []})])
-    wq.sources({"slack": {"team_id": "T1", "workspace_url": "https://acme.slack.com"}, "gmail": {"accounts": ["a@x.com"]},
-                "calendar": {"accounts": ["a@x.com"]}, "outlook": {"address": "me@corp.example"}, "github": {"host": "h"}})
+    wq.sources({"slack": {"team_id": "T1", "workspace_url": "https://acme.slack.com"}, "gmail": {"accounts": [ACCT]},
+                "calendar": {"accounts": [ACCT]}, "outlook": {"address": "me@corp.example"}, "github": {"host": "h"}})
     code, lines = run(capsys, "check")
-    assert code == 1 and lines[0] == "Slack: linked (https://acme.slack.com)" and lines[1] == "Gmail: linked (a@x.com)"
-    assert lines[2].startswith("Calendar: needs sign-in (gog calendar events failed: token expired)")
+    assert code == 1 and lines[0] == "Slack: linked (https://acme.slack.com)" and lines[1] == f"Gmail: linked ({ACCT})"
+    assert lines[2] == (f"Calendar: {ACCT} has no secret iCal address in your Keychain. "
+                        f"Run bin/work-queue-setup.py link calendar --account {ACCT}")
     assert lines[3:] == ["Outlook: linked (me@corp.example)", "GitHub: linked (h)"]
+    assert mail.commands("LOGIN") == [f"LOGIN {ACCT}"] and not mail.commands("STORE")
     assert "--headless" in calls(wq.bin, "uv")[0]
     assert run(capsys, "unlink", "calendar") == (0, ["Calendar: unlinked"])
     assert run(capsys, "unlink", "calendar") == (0, ["Calendar: not linked"])

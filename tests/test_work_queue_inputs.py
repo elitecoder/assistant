@@ -1,16 +1,20 @@
-"""Each Work queue source reads with your own sign-in, through a fake tool here, and sorts by rules."""
+"""Each Work queue source reads with your own sign-in, through a fake tool or a fake Gmail here, and sorts by rules."""
 from __future__ import annotations
 
-import base64
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 import pytest
 
 from assistant.slack_focus.client import Client
 from work_queue import tools, triage
-from work_queue.inputs import gcal, github, gmail, outlook, slack
+from fake_gmail import mail  # noqa: F401
+from work_queue.inputs import github, gmail, outlook, slack
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
 
 NOW = 1_800_000_000.0
@@ -141,78 +145,107 @@ def test_a_failed_later_list_stops_the_slack_read(wq):
 ACCT = "me@example.com"
 
 
-def b64(text: str) -> str:
-    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+def mime(*parts, kind="mixed", **headers) -> bytes:
+    """A message whose body is the given parts, each (content type, text) or a nested list for a multipart."""
+    def build(items, sub):
+        msg = MIMEMultipart(sub)
+        for item in items:
+            if isinstance(item, list):
+                msg.attach(build(item[1:], item[0]))
+            elif item[0] == "image/png":
+                msg.attach(MIMEImage(b"\x89PNG", "png"))
+            elif item[0] == "attachment":
+                attached = MIMEText(item[1], "plain")
+                attached.add_header("Content-Disposition", "attachment", filename="notes.txt")
+                msg.attach(attached)
+            else:
+                msg.attach(MIMEText(item[1], item[0].split("/")[1], "utf-8"))
+        return msg
+    msg = build(parts, kind)
+    for name, value in headers.items():
+        msg[name.replace("_", "-")] = value
+    return msg.as_bytes()
 
 
-def gthread(subject, frm, labels, body, date_ms, **headers):
-    hs = [{"name": "Subject", "value": subject}, {"name": "From", "value": frm}, {"name": "To", "value": ACCT}]
-    hs += [{"name": k.replace("_", "-"), "value": v} for k, v in headers.items()]
-    return {"thread": {"messages": [{"labelIds": labels, "internalDate": str(date_ms), "snippet": "snip &amp; more",
-                                     "payload": {"headers": hs, **body}}]}}
+def gmail_mail(mail):
+    """Eight conversations, one of them outside the inbox. Returns them by name, with t1's second message as t1b."""
+    old = datetime(2020, 3, 4, 12, tzinfo=timezone.utc)
+    t = {"t1": mail.add(subject="Lunch?", frm="Ana <ana@friends.com>", body="Are you free?\n\n\nThursday")}
+    t["t1b"] = mail.add(t["t1"], inbox=False, subject="Re: Lunch?", frm="Ana <ana@friends.com>", body="Or Friday")
+    t["t2"] = mail.add(seen=True, date=old, raw=mime(("image/png", ""), ("text/html", "<style>x{}</style><p>Look</p><br>here"),
+                                                   Subject="Photos", From="Bo <bo@friends.com>", To=ACCT))
+    t["t3"] = mail.add(seen=True, raw=mime(["related", ("text/plain", "a link")], ("attachment", "not this"), kind="alternative",
+                                           Subject="Read later", From=f"Me <{ACCT}>", To=ACCT))
+    t["t4"] = mail.add(seen=True, category="updates", raw=mime(
+        ("text/html", "<div>Top stories</div>"), Subject="Weekly digest", From="News <news@list.example>", To=ACCT,
+        List_Unsubscribe="<mailto:u@list.example>, <https://list.example/u?id=1>",
+        List_Unsubscribe_Post="List-Unsubscribe=One-Click"))
+    t["t5"] = mail.add(raw=mime(Subject="Your order has shipped", From="Shop <orders@shop.example>", To=ACCT))
+    t["t6"] = mail.add(seen=True, starred=True, category="promotions", subject="Big sale", frm="Promo <list@promo.example>",
+                       List_Unsubscribe="<https://promo.example/u>")
+    t["t7"] = mail.add(seen=True, category="promotions", subject="Flash sale", frm="deals@promo.example")
+    t["t9"] = mail.add(inbox=False, subject="=?utf-8?q?Your_alert_=E2=80=94_now?=", frm="Bot <alerts@bot.example>")
+    return t
 
 
-def gmail_fakes(wq, more=False):
-    now_ms = int(datetime.now().timestamp() * 1000)
-    old_ms = int(datetime(2020, 3, 4).timestamp() * 1000)
-    inbox = [{"id": f"m{n}", "threadId": f"t{n}", "labels": ["INBOX"]} for n in range(1, 8)]
-    inbox[0]["labels"].append("UNREAD")
-    fake_tool(wq.bin, "gog", [
-        ("search in:inbox", {"messages": inbox, "has_more": more}),
-        ("search is:unread -in:inbox", {"messages": [{"id": "m1b", "threadId": "t1"}, {"id": "m9", "threadId": "t9",
-                                                                                         "labels": ["UNREAD"]}]}),
-        ("thread get t1", gthread("Lunch?", "Ana <ana@friends.com>", ["INBOX", "UNREAD"],
-                                  {"mimeType": "text/plain", "body": {"data": b64("Are you free?\n\n\nThursday")}}, now_ms)),
-        ("thread get t2", gthread("Photos", "Bo <bo@friends.com>", ["INBOX"],
-                                  {"mimeType": "multipart/mixed", "parts": [{"mimeType": "image/png"}, {
-                                      "mimeType": "text/html", "body": {"data": b64("<style>x{}</style><p>Look</p><br>here")}}]}, old_ms)),
-        ("thread get t3", gthread("Read later", f"Me <{ACCT}>", ["INBOX"],
-                                  {"mimeType": "multipart/alternative", "parts": [{"mimeType": "multipart/related", "parts": [
-                                      {"mimeType": "text/plain", "body": {"data": b64("a link")}}]}]}, now_ms)),
-        ("thread get t4", gthread("Weekly digest", "News <news@list.example>", ["INBOX", "CATEGORY_UPDATES"],
-                                  {"mimeType": "text/html", "body": {"data": b64("<div>Top stories</div>")}}, now_ms,
-                                  list_unsubscribe="<mailto:u@list.example>, <https://list.example/u?id=1>",
-                                  list_unsubscribe_post="List-Unsubscribe=One-Click")),
-        ("thread get t5", gthread("Your order has shipped", "Shop <orders@shop.example>", ["INBOX", "UNREAD"],
-                                  {"mimeType": "text/plain"}, now_ms)),
-        ("thread get t6", gthread("Big sale", "Promo <list@promo.example>", ["INBOX", "CATEGORY_PROMOTIONS", "STARRED"],
-                                  {}, now_ms, list_unsubscribe="<https://promo.example/u>")),
-        ("thread get t7", gthread("Flash sale", "deals@promo.example", ["INBOX", "CATEGORY_PROMOTIONS"], {}, now_ms)),
-        ("thread get t9", gthread("Your alert", "Bot <alerts@bot.example>", ["UNREAD"], {}, now_ms)),
-    ])
-    return old_ms
-
-
-def test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data(wq):
-    gmail_fakes(wq)
+def test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data(mail):
+    t = gmail_mail(mail)
     rows = {r["key"]: r for r in gmail.rows(ACCT)}
-    by_tid = {r["link"].rsplit("/", 1)[1]: r for r in rows.values()}
-    assert {t: r["group"] for t, r in by_tid.items()} == {
+    by_name = {name: next(r for r in rows.values() if r["tid"] == m.tid) for name, m in t.items() if name != "t1b"}
+    assert {n: r["group"] for n, r in by_name.items()} == {
         "t1": "act", "t2": "unsorted", "t3": "self", "t4": "news", "t5": "unread", "t6": "news", "t7": "note",
         "t9": "unread"}
-    assert by_tid["t1"]["msg_ids"] == ["m1"] and by_tid["t9"]["msg_ids"] == ["m9"] and by_tid["t1"]["body"] == "Are you free?\nThursday"
-    assert by_tid["t1"]["from"] == "Ana" and by_tid["t1"]["unread"] and by_tid["t1"]["to"] == [ACCT]
-    assert "Look" in by_tid["t2"]["body"] and "x{}" not in by_tid["t2"]["body"] and by_tid["t2"]["day"] == "Mar 4, 2020"
-    assert by_tid["t3"]["body"] == "a link"
-    assert by_tid["t4"]["unsub_url"] == "https://list.example/u?id=1" and by_tid["t6"]["unsub_url"] == ""
-    assert by_tid["t5"]["body"] == "snip & more" and by_tid["t5"]["reason"].startswith("You never opened it")
-    assert by_tid["t9"]["link"] == f"https://mail.google.com/mail/?authuser={ACCT}#all/t9"
-    assert all(r["tid"] == t for t, r in by_tid.items()), "each row names its thread, for Archive and Mark read"
-    assert [t for t, r in by_tid.items() if r["archived"]] == ["t9"], "only mail outside the inbox reads as archived"
-    assert by_tid["t7"]["from"] == "deals@promo.example" and by_tid["t6"]["from"] == "Promo"
-    assert all(f"-a {ACCT} -j" in c for c in calls(wq.bin, "gog"))
+    assert by_name["t1"]["msg_ids"] == [t["t1"].mid] and by_name["t9"]["msg_ids"] == [t["t9"].mid]
+    assert by_name["t1"]["body"] == "Or Friday", "the conversation shows its last message"
+    assert by_name["t1"]["title"] == "Lunch?", "and its first message's subject"
+    assert by_name["t1"]["from"] == "Ana" and by_name["t1"]["unread"] and by_name["t1"]["to"] == [ACCT]
+    assert "Look" in by_name["t2"]["body"] and "x{}" not in by_name["t2"]["body"] and by_name["t2"]["day"] == "Mar 4, 2020"
+    assert by_name["t3"]["body"] == "a link", "an attachment is never the body"
+    assert by_name["t4"]["body"] == "Top stories"
+    assert by_name["t4"]["unsub_url"] == "https://list.example/u?id=1" and by_name["t6"]["unsub_url"] == ""
+    assert by_name["t5"]["body"] == "" and by_name["t5"]["reason"].startswith("You never opened it")
+    assert by_name["t9"]["subject"] == "Your alert \u2014 now", "an encoded subject reads as Gmail shows it"
+    for name, m in t.items():
+        if name != "t1b":
+            place = "all" if name == "t9" else "inbox"
+            assert by_name[name]["link"] == f"https://mail.google.com/mail/?authuser={ACCT}#{place}/{m.tid}"
+            assert by_name[name]["key"] == "gmail:" + hashlib.sha1(f"{ACCT}:{m.tid}".encode()).hexdigest()[:12]
+    assert [n for n, r in by_name.items() if r["archived"]] == ["t9"], "only mail outside the inbox reads as archived"
+    assert by_name["t7"]["from"] == "deals@promo.example" and by_name["t6"]["from"] == "Promo"
 
 
-def test_gmail_reuses_unchanged_conversations_and_refuses_a_truncated_read(wq):
-    gmail_fakes(wq)
+def test_reading_gmail_changes_nothing_and_marks_nothing_read(mail):
+    gmail_mail(mail)
+    before = {m.uid: (set(m.labels), set(m.flags)) for m in mail.messages}
     gmail.rows(ACCT)
-    first = len([c for c in calls(wq.bin, "gog") if "thread get" in c])
-    assert first == 8
+    assert {m.uid: (m.labels, m.flags) for m in mail.messages} == before
+    assert not mail.commands("STORE") and not mail.commands("MOVE") and not mail.commands("SELECT")
+    assert mail.commands("EXAMINE") == ['EXAMINE "[Gmail]/All Mail"']
+
+
+def test_gmail_reuses_unchanged_conversations_and_refuses_a_truncated_read(mail, monkeypatch):
+    t = gmail_mail(mail)
     gmail.rows(ACCT)
-    assert len([c for c in calls(wq.bin, "gog") if "thread get" in c]) == first
-    gmail_fakes(wq, more=True)
-    with pytest.raises(tools.SourceError, match="more than 1000 messages"):
+    reads = lambda: len([c for c in mail.commands("FETCH") if "BODY.PEEK[]" in c])  # noqa: E731
+    assert reads() == 1
+    gmail.rows(ACCT)
+    assert reads() == 1, "nothing changed, so no conversation is read again"
+    mail.add(t["t2"], subject="Re: Photos", body="Nice")
+    found = {r["tid"]: r for r in gmail.rows(ACCT)}
+    assert reads() == 2 and found[t["t2"].tid]["body"] == "Nice" and found[t["t2"].tid]["unread"]
+    t["t1"].flags.add("\\Seen")
+    assert not {r["tid"]: r for r in gmail.rows(ACCT)}[t["t1"].tid]["unread"], "a reused conversation gets fresh labels"
+    assert reads() == 2
+    monkeypatch.setattr(gmail, "LIMIT", 3)
+    with pytest.raises(tools.SourceError, match="more than 3 messages match 'in:inbox'"):
         gmail.rows(ACCT)
+
+
+def test_a_long_message_is_read_only_up_to_its_first_256_kb(mail):
+    big = mail.add(subject="Big", body="Start of the note\n" + "x" * 400000)
+    row = gmail.rows(ACCT)[0]
+    assert row["tid"] == big.tid and row["body"].startswith("Start of the note") and len(row["body"]) == 4000
+    assert any(f"BODY.PEEK[]<0.{gmail.PEEK}>" in c for c in mail.commands("FETCH")) and gmail.PEEK == 262144
 
 
 # ─── Outlook ─────────────────────────────────────────────────────────────────
@@ -309,19 +342,6 @@ def test_github_with_repos_searches_only_those_repos(wq):
     assert github.rows({"repos": ["octo-org/hello-world", "octo-org/docs.js"]}) == []
     assert calls(wq.bin, "gh") == ["search prs --review-requested=@me --state=open --repo octo-org/hello-world "
                                    f"--repo octo-org/docs.js --limit 100 --json {github.FIELDS}"]
-
-
-def test_calendar_lists_todays_events(wq):
-    fake_tool(wq.bin, "gog", [("calendar events", {"events": [
-        {"summary": "Standup", "start": {"dateTime": "2026-11-18T17:00:00Z"}, "htmlLink": "https://calendar.google.com/e1",
-         "attendees": [{"self": True, "responseStatus": "declined"}]},
-        {"start": {"date": "2026-11-18"}},
-        {"summary": "Gone", "status": "cancelled", "start": {"date": "2026-11-18"}}]})])
-    rows = gcal.rows(ACCT)
-    assert [(r["title"], r["declined"], r["link"]) for r in rows] == [
-        ("Standup", True, "https://calendar.google.com/e1"), ("(no title)", False, "")]
-    assert rows[1]["when"] == "All day" and rows[0]["when"].endswith(("AM", "PM"))
-    assert calls(wq.bin, "gog") == [f"calendar events primary --today --max 50 -a {ACCT} -j"]
 
 
 @pytest.fixture

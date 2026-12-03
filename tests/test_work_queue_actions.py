@@ -1,8 +1,8 @@
 """The Work queue server's newer routes: the note on Send to Agent, Ready for you state, Open workspace, Gmail
 Archive and Mark read, hidden rows in Apply, and the generated-docs file route.
 
-cmux, open, and gog are fakes in the temporary PATH; nothing here reaches a real workspace, Gmail, or the real
-TODO store."""
+cmux and open are fakes in the temporary PATH, and Gmail is a fake IMAP server; nothing here reaches a real workspace,
+Gmail, or the real TODO store."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from fake_gmail import ALL_MAIL, TRASH, fake_security, mail  # noqa: F401
 from test_work_queue_server import fence_code, load_pulse
 from work_queue import config, page, refresh, server, todo_result
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
@@ -247,41 +248,44 @@ def test_a_cmux_that_hangs_or_is_missing_is_an_error_too(wq, monkeypatch):
 
 # ─── Gmail Archive and Mark read ─────────────────────────────────────────────
 
-def thread(*labels) -> dict:
-    return {"thread": {"messages": [{"id": f"m{n}", "labelIds": list(ls)} for n, ls in enumerate(labels)]}}
+def convo(mail, *states, key=KEY, account=ACCT) -> list:
+    """One conversation in the fake Gmail, a message per state (Gmail's label names: INBOX, UNREAD, STARRED), on the
+    page from the last refresh under `key`."""
+    first = None
+    made = []
+    for state in states:
+        m = mail.add(first, inbox="INBOX" in state, seen="UNREAD" not in state, starred="STARRED" in state)
+        first = first or m
+        made.append(m)
+    found = json.loads(refresh.emails_path().read_text()) if refresh.emails_path().exists() else {}
+    config.write_json(refresh.emails_path(), {**found, key: {"account": account, "tid": made[0].tid if made else "a1"}})
+    return made
 
 
-def gmail(wq, read_back, modify=None, tid="t1", account=ACCT) -> None:
-    wq.sources({"gmail": {"accounts": [ACCT]}})
-    config.write_json(refresh.emails_path(), {KEY: {"account": account, "tid": tid}})
-    fake_tool(wq.bin, "gog", [("thread modify", {} if modify is None else modify), ("thread get", read_back)])
-
-
-def gog_calls(wq) -> list[str]:
-    return calls(wq.bin, "gog")
-
-
-def test_archive_acts_on_the_whole_thread_then_confirms_every_message_left_the_inbox(wq, http):
+def test_archive_acts_on_the_whole_thread_then_confirms_every_message_left_the_inbox(wq, mail, http):
     pro(wq)
-    gmail(wq, thread(["CATEGORY_UPDATES"], [], ["STARRED"]))
+    made = convo(mail, ["INBOX", "UNREAD"], [], ["INBOX", "STARRED"])
     code, body, _ = http("/api/gmail", {"key": KEY, "action": "archive"})
     out = json.loads(body)
     assert code == 200 and (out["key"], out["action"]) == (KEY, "archive")
-    assert gog_calls(wq) == [f"gmail thread modify t1 --remove INBOX -a {ACCT} -j", f"gmail thread get t1 -a {ACCT} -j"]
+    assert all("\\Inbox" not in m.labels for m in made) and "\\Seen" not in made[0].flags
+    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[2].uid} -X-GM-LABELS ("\\\\Inbox")']
+    assert mail.commands("SELECT") == ['SELECT "[Gmail]/All Mail"']
     assert out["marks"][MARK]["state"] == "done" and json.loads((wq.data / "marks.json").read_text())[MARK]["state"] == "done"
     assert set(json.loads((wq.data / "mail-actions.json").read_text())[KEY]) == {"archived"}
     assert server.state()["mail"][KEY]["archived"] == out["mail"][KEY]["archived"]
 
 
-def test_mark_read_removes_unread_from_the_thread_and_hides_nothing(wq):
-    gmail(wq, thread(["INBOX"], ["INBOX", "IMPORTANT"]))
+def test_mark_read_marks_every_message_read_and_hides_nothing(wq, mail):
+    made = convo(mail, ["INBOX", "UNREAD"], ["INBOX", "UNREAD"])
     code, out = server.gmail_action({"key": KEY, "action": "read"})
     assert code == 200 and MARK not in out["marks"] and set(out["mail"][KEY]) == {"read"}
-    assert gog_calls(wq)[0] == f"gmail thread modify t1 --remove UNREAD -a {ACCT} -j"
+    assert all("\\Seen" in m.flags and "\\Inbox" in m.labels for m in made)
+    assert mail.commands("STORE") == [f"UID STORE {made[0].uid}:{made[1].uid} +FLAGS (\\Seen)"]
 
 
-def test_undo_moves_an_archived_thread_back_to_the_inbox_and_shows_it_again(wq):
-    gmail(wq, thread(["INBOX"], ["INBOX", "UNREAD"]))
+def test_undo_moves_an_archived_thread_back_to_the_inbox_and_shows_it_again(wq, mail):
+    made = convo(mail, [], ["UNREAD"])
     server.set_marks({"key": "https://keep/me", "state": "done"})
     config.write_json(wq.data / "marks.json", {**json.loads((wq.data / "marks.json").read_text()),
                                                 MARK: {"state": "done", "until": 0}})
@@ -289,50 +293,74 @@ def test_undo_moves_an_archived_thread_back_to_the_inbox_and_shows_it_again(wq):
     code, out = server.gmail_action({"key": KEY, "action": "unarchive"})
     assert code == 200 and MARK not in out["marks"] and "https://keep/me" in out["marks"]
     assert out["mail"] == {KEY: {"read": "t"}, "gmail:other": {"read": "t"}}
-    assert gog_calls(wq)[0] == f"gmail thread modify t1 --add INBOX -a {ACCT} -j"
+    assert all("\\Inbox" in m.labels for m in made)
+    assert mail.commands("STORE") == [f'UID STORE {made[0].uid}:{made[1].uid} +X-GM-LABELS ("\\\\Inbox")']
 
 
-@pytest.mark.parametrize("read_back", [
-    {"exit": 1, "stderr": "token expired"},
-    {"error": {"message": "rate limited"}},
-    "not json",
-    "null",
-    "[]",
-    {"thread": None},
-    {"thread": {"messages": []}},
-    {"thread": {"messages": "m1"}},
-    {"thread": {"messages": [{"labelIds": []}]}},
-    {"thread": {"messages": [{"id": "m1", "labelIds": "INBOX"}]}},
-    {"thread": {"messages": [{"id": "m1", "labelIds": []}, "m2"]}},
-])
-def test_a_read_back_that_fails_or_cant_be_parsed_is_never_reported_as_archived(wq, read_back):
-    gmail(wq, read_back)
+def fail_after_the_change(mail, how):
+    """Make the read-back fail once the change has gone through: Gmail refuses it, or hangs up on it."""
+    def later():
+        if how == "hang up":
+            mail.hangup.update({"SEARCH", "FETCH"})
+        else:
+            mail.refuse[how] = "Temporary System Error"
+    mail.before["STORE"] = later
+
+
+@pytest.mark.parametrize("how", ["SEARCH", "FETCH", "hang up"])
+def test_a_read_back_that_fails_is_never_reported_as_archived(wq, mail, how):
+    made = convo(mail, ["INBOX"])
+    fail_after_the_change(mail, how)
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (502, {
         "error": "Gmail may have made the change, but reading it back failed, so it isn't confirmed"})
+    assert "\\Inbox" not in made[0].labels, "Gmail did make it"
     assert not (wq.data / "marks.json").exists() and not (wq.data / "mail-actions.json").exists()
 
 
-def test_a_message_that_still_has_the_label_or_arrived_since_the_refresh_fails_the_check(wq):
-    gmail(wq, thread([], ["INBOX"]))
+def test_a_message_that_still_has_the_label_or_arrived_since_the_refresh_fails_the_check(wq, mail):
+    made = convo(mail, ["INBOX"], ["INBOX"])
+    made[1].stuck = True
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (502, {
         "error": "Gmail still shows the conversation unchanged"})
-    gmail(wq, thread(["INBOX"], ["UNREAD"]))
+    made[1].stuck = False
+    mail.before["STORE"] = lambda: mail.add(made[0], inbox=True)
+    assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 502, "mail that arrived mid-way isn't archived"
+    mail.before.clear()
+    for m in mail.messages:
+        m.stuck = True
     assert server.gmail_action({"key": KEY, "action": "read"})[0] == 502
-    gmail(wq, thread(["INBOX"], []))
     assert server.gmail_action({"key": KEY, "action": "unarchive"})[0] == 502
     assert not (wq.data / "mail-actions.json").exists()
 
 
-@pytest.mark.parametrize("modify, message", [
-    ({"exit": 1, "stderr": "quota exceeded"}, "Gmail didn't make the change: gog gmail thread failed: quota exceeded"),
-    ({"error": {"message": "insufficient scope"}}, "Gmail didn't make the change: insufficient scope"),
-    ({"error": "boom"}, "Gmail didn't make the change: gog answered in an unexpected format"),
-    ("[1]", "Gmail didn't make the change: gog answered in an unexpected format"),
+@pytest.mark.parametrize("setup, message", [
+    (lambda mail, wq: mail.refuse.update(STORE="[OVERQUOTA] quota exceeded"),
+     f"Gmail didn't make the change: Gmail refused changing INBOX for {ACCT}: [OVERQUOTA] quota exceeded"),
+    (lambda mail, wq: mail.refuse.update(SELECT="[NONEXISTENT] gone"),
+     f"Gmail didn't make the change: Gmail refused opening [Gmail]/All Mail for {ACCT}: [NONEXISTENT] gone"),
+    (lambda mail, wq: setattr(mail, "password", "changed"),
+     f"Gmail didn't make the change: Gmail didn't accept the app password for {ACCT} ([AUTHENTICATIONFAILED] Invalid "
+     f"credentials (Failure)). Create a new app password, then run bin/work-queue-setup.py link gmail --account {ACCT}"),
+    (lambda mail, wq: fake_security(wq.bin),
+     f"Gmail didn't make the change: {ACCT} has no Gmail app password in your Keychain. "
+     f"Run bin/work-queue-setup.py link gmail --account {ACCT}"),
+    (lambda mail, wq: mail.messages.clear(),
+     "Gmail didn't make the change: the conversation isn't in All Mail anymore"),
 ])
-def test_a_change_gmail_refuses_is_an_error_and_isnt_read_back(wq, modify, message):
-    gmail(wq, thread([]), modify=modify)
+def test_a_change_gmail_refuses_is_an_error_and_isnt_read_back(wq, mail, setup, message):
+    convo(mail, ["INBOX"])
+    setup(mail, wq)
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (502, {"error": message})
-    assert [c for c in gog_calls(wq) if "thread get" in c] == []
+    assert not [c for c in mail.commands("FETCH")], "nothing is read back after a refusal"
+    assert not (wq.data / "mail-actions.json").exists()
+
+
+def test_a_connection_that_breaks_during_the_change_is_not_confirmed(wq, mail):
+    convo(mail, ["INBOX"])
+    mail.hangup.add("STORE")
+    assert server.gmail_action({"key": KEY, "action": "archive"}) == (502, {
+        "error": "Gmail may have made the change, but the connection broke, so it isn't confirmed"})
+    assert not (wq.data / "mail-actions.json").exists()
 
 
 @pytest.mark.parametrize("setup, body", [
@@ -341,9 +369,10 @@ def test_a_change_gmail_refuses_is_an_error_and_isnt_read_back(wq, modify, messa
     (lambda wq: None, {"key": "gmail:unknown", "action": "archive"}),
     (lambda wq: None, {"key": ["gmail:abc123"], "action": "archive"}),
     (lambda wq: config.write_json(refresh.emails_path(), {KEY: {"account": ACCT, "tid": "--all"}}), {"key": KEY, "action": "read"}),
-    (lambda wq: config.write_json(refresh.emails_path(), {KEY: {"account": "other@x.com", "tid": "t1"}}),
+    (lambda wq: config.write_json(refresh.emails_path(), {KEY: {"account": ACCT, "tid": "t1"}}), {"key": KEY, "action": "read"}),
+    (lambda wq: config.write_json(refresh.emails_path(), {KEY: {"account": "other@x.com", "tid": "a1"}}),
      {"key": KEY, "action": "read"}),
-    (lambda wq: config.write_json(refresh.emails_path(), {KEY: ["t1"]}), {"key": KEY, "action": "read"}),
+    (lambda wq: config.write_json(refresh.emails_path(), {KEY: ["a1"]}), {"key": KEY, "action": "read"}),
     (lambda wq: config.write_json(refresh.emails_path(), [KEY]), {"key": KEY, "action": "read"}),
     (lambda wq: refresh.emails_path().write_text('{"gmail:abc123": {"account": "me@ex'), {"key": KEY, "action": "read"}),
     (lambda wq: wq.sources({}), {"key": KEY, "action": "read"}),
@@ -351,12 +380,12 @@ def test_a_change_gmail_refuses_is_an_error_and_isnt_read_back(wq, modify, messa
     (lambda wq: wq.sources({"gmail": ["me@example.com"]}), {"key": KEY, "action": "read"}),
     (lambda wq: (wq.home / ".assistant/work-queue/sources.json").write_text("{"), {"key": KEY, "action": "read"}),
 ])
-def test_an_unknown_email_action_or_account_changes_nothing_and_runs_no_gog(wq, setup, body):
-    gmail(wq, thread([]))
+def test_an_unknown_email_action_or_account_changes_nothing_and_never_reaches_gmail(wq, mail, setup, body):
+    convo(mail, ["INBOX"])
     setup(wq)
     code, out = server.gmail_action(body)
     assert code in (400, 404) and out["error"]
-    assert gog_calls(wq) == [] and not (wq.data / "marks.json").exists()
+    assert mail.log == [] and not (wq.data / "marks.json").exists()
 
 
 def test_the_refresh_writes_each_gmail_rows_thread_for_the_actions(wq):
@@ -367,11 +396,12 @@ def test_the_refresh_writes_each_gmail_rows_thread_for_the_actions(wq):
 
 # ─── Apply leaves hidden email alone ─────────────────────────────────────────
 
-def test_apply_never_trashes_an_email_the_page_hides(wq):
-    fake_tool(wq.bin, "gog", [("gmail trash", {"ok": True}), ("gmail get", {"message": {"labelIds": ["TRASH"]}})])
+def test_apply_never_trashes_an_email_the_page_hides(wq, mail):
+    made = {n: mail.add() for n in range(1, 8)}
     now_ms = time.time() * 1000
-    cands = {f"g{n}": {"kind": "gmail", "account": ACCT, "msg_ids": [f"m{n}"], "link": f"https://mail.google.com/#inbox/t{n}",
-                       "mk": f"{server.EMAIL_MARK}g{n}"} for n in range(1, 8)}
+    cands = {f"g{n}": {"kind": "gmail", "account": ACCT, "msg_ids": [made[n].mid],
+                       "link": f"https://mail.google.com/#inbox/{made[n].tid}", "mk": f"{server.EMAIL_MARK}g{n}"}
+             for n in range(1, 8)}
     config.write_json(refresh.candidates_path(), cands)
     config.write_json(wq.data / "decisions.json", {k: {"decision": "approve", "at": "2026-11-02T10:00:00+00:00"} for k in cands})
     config.write_json(wq.data / "marks.json", {
@@ -384,22 +414,32 @@ def test_apply_never_trashes_an_email_the_page_hides(wq):
     server.run_apply()
     applied = json.loads((wq.data / "applied.json").read_text())
     assert sorted(applied) == ["g5", "g6", "g7"], "snoozed, dropped, archived, and sent email isn't trashed"
-    assert sorted(c.split()[2] for c in calls(wq.bin, "gog") if c.startswith("gmail trash")) == ["m5", "m6", "m7"]
+    assert sorted(n for n, m in made.items() if m.folder == TRASH) == [5, 6, 7]
 
 
-def test_a_gmail_read_back_that_fails_never_verifies_a_trash_or_a_restore(wq):
-    fake_tool(wq.bin, "gog", [("gmail trash", {"ok": True}), ("messages modify", {"ok": True}),
-                              ("gmail get m1", {"exit": 1, "stderr": "expired"}),
-                              ("gmail get m2", {"error": {"message": "expired"}}), ("gmail get m3", "[]")])
-    config.write_json(refresh.candidates_path(), {
-        f"g{n}": {"kind": "gmail", "account": ACCT, "msg_ids": [f"m{n}"]} for n in (1, 2, 3)})
-    config.write_json(wq.data / "decisions.json", {k: {"decision": d, "at": "2026-11-02T10:00:00+00:00"}
-                                                   for k, d in (("g1", "undo"), ("g2", "undo"), ("g3", "approve"))})
-    config.write_json(wq.data / "applied.json", {"g1": {"status": "done"}, "g2": {"status": "done"}})
+@pytest.mark.parametrize("how", ["SEARCH", "FETCH", "hang up"])
+def test_a_gmail_read_back_that_fails_never_verifies_a_trash_or_a_restore(wq, mail, how):
+    trashed, kept = mail.add(trash=True, inbox=False), mail.add()
+    config.write_json(refresh.candidates_path(), {"g1": {"kind": "gmail", "account": ACCT, "msg_ids": [trashed.mid]},
+                                                  "g2": {"kind": "gmail", "account": ACCT, "msg_ids": [kept.mid]}})
+    config.write_json(wq.data / "decisions.json", {"g1": {"decision": "undo", "at": "2026-11-02T10:00:00+00:00"},
+                                                   "g2": {"decision": "approve", "at": "2026-11-02T10:00:00+00:00"}})
+    config.write_json(wq.data / "applied.json", {"g1": {"status": "done"}})
+
+    def later():
+        if how == "hang up":
+            mail.hangup.update({"SEARCH", "FETCH"})
+        else:
+            mail.refuse[how] = "Temporary System Error"
+
+    def reset():
+        mail.hangup.clear()
+        mail.refuse.clear()
+    mail.before.update(MOVE=later, LOGIN=reset)
     server.run_apply()
     applied = json.loads((wq.data / "applied.json").read_text())
-    assert [(applied[k]["status"], applied[k]["verified"]) for k in ("g1", "g2", "g3")] == [
-        ("undone", False), ("undone", False), ("done", False)]
+    assert [(applied[k]["status"], applied[k]["verified"]) for k in ("g1", "g2")] == [("undone", False), ("done", False)]
+    assert trashed.folder == ALL_MAIL and kept.folder == TRASH, "Gmail did move them"
 
 
 # ─── the generated-docs file route ───────────────────────────────────────────
