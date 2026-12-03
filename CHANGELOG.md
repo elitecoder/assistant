@@ -9,6 +9,22 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 
 ## [Unreleased]
 
+### Added
+- Add a catch-up for when you return to a Claude session after an idle gap.
+  With `ASSISTANT_IDLE_RETURN=1`, your first prompt after an hour or more away
+  makes Claude check live state, then answer a status question with a short
+  catch-up, restate what a one-word "yes" approves, or open other replies with
+  one line on where the work stands. The gap ignores resume bookkeeping, hook
+  output, local slash commands, API error notices, and turns started by another
+  session, a background task, a `claude -p` call, or a message automation typed
+  into the terminal while you were away. An incoming automation prompt never
+  counts as your return. A session you never typed into counts from Claude's last reply. It's off by
+  default; `ASSISTANT_IDLE_RETURN_MINUTES` sets the gap (default 60).
+  `install.sh --apply` registers `hooks/idle-return.py` on `UserPromptSubmit`
+  in Claude settings only.
+  With the flag off, the hook exits before loading anything else, so each
+  prompt costs only a `python3` start.
+
 ### Security
 - Stop a Slack reaction from anyone else starting an agent on your Mac. Until
   now, when `SLACK_USER_ID` wasn't set, a reaction with your task emoji from
@@ -140,6 +156,15 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
     Outlook, link to your calendar's day instead of the event.
 
 ### Added
+- The Work queue page shows work you sent to an agent that isn't finished yet,
+  in **With agents** under Ready for you, with its steps: Queued, Started, PR
+  open, and Done. Until now, sent work left the page until it finished. The
+  state the page reads now includes when Assistant started each sent TODO and
+  its pull request. A sent agent now records its pull request as soon as it
+  opens one, with `work_queue/todo_result.py <td-id> --pr <link>`.
+- Press `/` on the Work queue page to search the tab you're on. It matches the
+  words on each row, opens collapsed sections that have a match, and clears on
+  Escape or a tab switch (td-246).
 - Assistant now updates by downloading main from GitHub, with no git. It's on
   by default; `"self_update": {"download": false}` in
   `~/.assistant/config.json` turns it off, and a missing or unreadable file
@@ -401,6 +426,11 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   trailing period out, and only `http`, `https`, and `file` links are made.
 
 ### Fixed
+- Two Work queue browser tests no longer fail for reasons outside the page.
+  The Why test failed every run from Dec 1, because it expected "Nov" on
+  steps stamped with the real clock. It now expects today's actual date.
+  The reasons-placement test could fail under load, because it clicked
+  thumbs while a save was still going. It now waits for each save first (td-246).
 - When the installer reloads a service whose LaunchAgent file changed, it
   waits for the old copy to stop before starting the new one, and warns when
   the service still isn't loaded. Before, a service that took a moment to
