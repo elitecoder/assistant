@@ -241,6 +241,16 @@ def test_gmail_reuses_unchanged_conversations_and_refuses_a_truncated_read(mail,
         gmail.rows(ACCT)
 
 
+def test_headers_in_raw_utf8_or_encoded_words_read_as_gmail_shows_them(mail):
+    raw = ("Subject: Café réunion\r\nFrom: Jörg Müller <jorg@example.de>\r\n"
+           "To: =?utf-8?q?Ana_L=C3=A9e?= <me@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n"
+           "Content-Transfer-Encoding: 8bit\r\n\r\nÀ bientôt\r\n").encode()
+    mail.add(raw=raw)
+    [row] = gmail.rows(ACCT)
+    assert (row["subject"], row["from"], row["addr"], row["to"], row["body"]) == (
+        "Café réunion", "Jörg Müller", "jorg@example.de", ["Ana Lée <me@example.com>"], "À bientôt")
+
+
 def test_a_long_message_is_read_only_up_to_its_first_256_kb(mail):
     big = mail.add(subject="Big", body="Start of the note\n" + "x" * 400000)
     row = gmail.rows(ACCT)[0]

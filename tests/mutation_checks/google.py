@@ -78,9 +78,16 @@ CHECKS = (
     (
         "an encoded subject is decoded",
         GM,
-        '        return str(make_header(decode_header(value)))',
-        '        return value',
+        '    return message_from_bytes(raw, policy=policy.default)',
+        '    return message_from_bytes(raw)',
         IN + "test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data",
+    ),
+    (
+        "a header in raw UTF-8 reads intact",
+        GM,
+        '    return message_from_bytes(raw, policy=policy.default)',
+        '    return message_from_bytes(raw, policy=policy.compat32)',
+        IN + "test_headers_in_raw_utf8_or_encoded_words_read_as_gmail_shows_them",
     ),
     (
         "an unchanged conversation isn't read again",

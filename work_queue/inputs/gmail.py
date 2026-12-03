@@ -20,10 +20,8 @@ import hashlib
 import html
 import re
 from datetime import datetime
-from email import message_from_bytes
-from email.errors import HeaderParseError
-from email.header import decode_header, make_header
-from email.message import Message
+from email import message_from_bytes, policy
+from email.message import EmailMessage, Message
 
 from work_queue import config, gmail_imap, tools
 
@@ -46,19 +44,15 @@ PEEK = 262144
 LIMIT = 1000
 
 
-def decoded(value) -> str:
-    """A header's value as Gmail's web page shows it: unfolded, with encoded words decoded."""
-    if value is None:
-        return ""
-    value = re.sub(r"\r?\n(?=[ \t])", "", str(value))
-    try:
-        return str(make_header(decode_header(value)))
-    except (LookupError, UnicodeError, ValueError, HeaderParseError):
-        return value
+def parsed(raw: bytes) -> EmailMessage:
+    """A message whose headers read as Gmail's web page shows them: unfolded, with encoded words and raw UTF-8
+    decoded."""
+    return message_from_bytes(raw, policy=policy.default)
 
 
 def header(msg: Message, name: str) -> str:
-    return decoded(msg.get(name))
+    value = msg.get(name)
+    return "" if value is None else str(value)
 
 
 def part_text(part: Message) -> str:
@@ -107,8 +101,8 @@ def threads(box: gmail_imap.Gmail, wanted: dict[str, tuple[list[str], bool]]) ->
     lasts = box.fetch([uids[-1] for uids in by_thread.values()], f"UID BODY.PEEK[]<0.{PEEK}>")
     out = []
     for tid, uids in by_thread.items():
-        first = message_from_bytes(firsts.get(uids[0], {}).get("body") or b"")
-        last = message_from_bytes(lasts.get(uids[-1], {}).get("body") or b"")
+        first = parsed(firsts.get(uids[0], {}).get("body") or b"")
+        last = parsed(lasts.get(uids[-1], {}).get("body") or b"")
         frm, unsubscribe = header(last, "from"), header(last, "list-unsubscribe")
         labels = set().union(*(found[u]["labels"] for u in uids))
         category = next((c[9:].title() for c in ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES",
