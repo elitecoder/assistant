@@ -74,13 +74,14 @@ linked, it runs and shows how to link one.
 ## Link your sources
 
 Each source reads with your own sign-in. Nothing in the Work queue prints or
-stores a token: tokens stay in your environment or in each tool's own store.
+stores a token in its files: tokens stay in your environment, in each tool's
+own store, or, for Gmail and Calendar, in your macOS Keychain.
 
 | Source | Tool | What it reads | Sign-in |
 |---|---|---|---|
 | `slack` | `uv` and Playwright 1.63.0's Chromium | Your open Later saves and their conversations | The [Slack focus list](connectors.md#slack-focus-list) user token, plus a Slack browser session |
-| `gmail` | `gog` | Every inbox conversation, plus unread mail outside the inbox, for each account | `gog auth credentials <client-secret.json>` once, then `gog auth add you@example.com` |
-| `calendar` | `gog` | Today's events on each account's primary calendar | `gog auth credentials <client-secret.json>` once, then `gog auth add you@example.com` |
+| `gmail` | Gmail's IMAP, with Python's standard library | Every inbox conversation, plus unread mail outside the inbox, for each account | A [Google app password](#gmail-app-password) for each account, in your Keychain |
+| `calendar` | `uv`, with icalendar 7.3.0 and recurring-ical-events 3.8.2 | Today's events on each account's own calendar, from your local midnight to the next | The calendar's [secret address in iCal format](#calendar-secret-ical-address), in your Keychain |
 | `outlook` | `npx -y @microsoft/workiq` | Your Outlook inbox and sent items, and today's Outlook calendar, read-only | Work IQ's Microsoft 365 sign-in |
 | `github` | `gh` | Open pull requests that ask for your review, in every repository or only in the ones you list | `gh auth login` |
 
@@ -88,12 +89,14 @@ stores a token: tokens stay in your environment or in each tool's own store.
 
 ```bash
 bin/work-queue-setup.py status                 # one line per source, no sign-in
-bin/work-queue-setup.py link gmail             # every gog account with Gmail access
-bin/work-queue-setup.py link gmail --account you@example.com --account other@example.com
+bin/work-queue-setup.py link gmail --account you@gmail.com      # asks for its app password
+bin/work-queue-setup.py link calendar --account you@gmail.com   # asks for its secret iCal address
+bin/work-queue-setup.py link gmail             # asks again for each account already linked
 bin/work-queue-setup.py link github --host github.example.com
 bin/work-queue-setup.py link github --repo octo-org/hello-world --repo octo-org/docs
 bin/work-queue-setup.py check                  # a read-only probe for each linked source
-bin/work-queue-setup.py unlink calendar          # unlink slack also deletes its browser profile and cookies
+bin/work-queue-setup.py unlink calendar        # unlink slack also deletes its browser profile and cookies
+bin/work-queue-setup.py unlink gmail --account you@gmail.com    # one account, and its Keychain item
 bin/work-queue-setup.py refresh                # re-read the linked sources now
 ```
 
@@ -103,6 +106,55 @@ for the source it links: `linked`, `not linked`, `needs sign-in`, or
 tool, runs a read-only probe, and saves the source. For Slack, `link` reads
 your workspace from your user token, then opens a browser window. Sign in to
 Slack there once; later refreshes reuse that session without a window.
+
+### Gmail app password
+
+Gmail and Calendar need no Google Cloud project, so their sign-ins don't
+expire every 7 days. Gmail signs in to Gmail's IMAP server with an app
+password, which needs 2-Step Verification on the account:
+
+1. Turn on 2-Step Verification for the account at
+   [Google Account 2-Step Verification](https://myaccount.google.com/signinoptions/twosv).
+2. Open [App passwords](https://myaccount.google.com/apppasswords), signed in
+   as that account.
+3. Type a name, such as Assistant Work queue, and select **Create**.
+4. Run `bin/work-queue-setup.py link gmail --account you@gmail.com`, and paste
+   the 16-letter password Google shows when it asks. It doesn't show as you
+   type.
+
+`link` tries the password with a read-only sign-in before it keeps it. If
+Gmail's settings hide All Mail or Trash from IMAP (**Settings** > **Labels** >
+**Show in IMAP**), turn both back on: the Work queue reads All Mail, and
+moves mail to and from Trash. To revoke the password, delete it on the App
+passwords page, then run `unlink`.
+
+### Calendar secret iCal address
+
+Calendar downloads your calendar from its secret address in iCal format:
+
+1. Open [Google Calendar settings](https://calendar.google.com/calendar/r/settings),
+   signed in as the account.
+2. Under **Settings for my calendars**, select your own calendar, the one
+   with your name.
+3. Select **Integrate calendar**, and copy **Secret address in iCal format**.
+4. Run `bin/work-queue-setup.py link calendar --account you@gmail.com`, and
+   paste the address when it asks. It doesn't show as you type.
+
+Anyone with the address can read your calendar, so keep it secret. If you
+select **Reset** next to it in Google Calendar, the old one stops working:
+link the account again with the new one. The page links each event to Google
+Calendar; an event Google didn't create, such as an invitation from Outlook,
+opens your calendar on its day instead.
+
+### Where the secrets live
+
+Each app password and each iCal address is one item in your login Keychain,
+under the service `assistant-work-queue-gmail` or `assistant-work-queue-gcal`,
+with the account as its name. The Work queue reads it with the `security`
+tool inside its own process, never on a command line `ps` could show, and
+never writes it to `sources.json`, a log, or the page. An account in
+`sources.json` with no Keychain item shows on the page and in `status` with the
+exact `link` command that adds it.
 
 For GitHub, `--repo` takes a repository in `OWNER/NAME` form, and you can
 repeat it. With it, the page lists only the pull requests in those
@@ -388,9 +440,9 @@ reading, or is ready to delete, has these actions:
 The Work queue only reads Outlook, so Outlook has no **Archive** or **Mark
 read**. After **Archive** or **Mark read**, the server reads the labels of
 every message in the conversation back from Gmail. The page says the change
-worked only when Gmail confirms it; when `gog` fails, times out, or answers in
-a form it can't read, the page says the change isn't confirmed and changes
-nothing.
+worked only when Gmail confirms it; when Gmail refuses the change, the
+connection breaks, or the read-back fails, the page says the change isn't
+confirmed and changes nothing.
 
 A hidden email, one you snoozed, archived, sent to an agent, or marked done or
 dropped on the Open list, leaves the Email tab, the tab's count, the Outlook

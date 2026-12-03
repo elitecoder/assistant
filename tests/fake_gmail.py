@@ -9,6 +9,7 @@ a command (`hangup`). `before` runs a function before a command, and `log` keeps
 """
 from __future__ import annotations
 
+import hashlib
 import imaplib
 import json
 import re
@@ -112,11 +113,13 @@ class FakeGmail:
         self.server.server_close()
 
     def add(self, thread=None, *, inbox=True, seen=False, starred=False, category="", labels=(), trash=False,
-            date=None, raw=None, **mail) -> Msg:
-        """One message. `thread` is another Msg in the same conversation, or a new conversation when None."""
+            date=None, raw=None, mid="", tid="", **mail) -> Msg:
+        """One message. `thread` is another Msg in the same conversation, or a new conversation when None. `mid` and
+        `tid` set the message and conversation ids, in hex, as a page's rows name them."""
         self.next_uid += 1
         self.next_id += 0x1000
-        m = Msg(uid=self.next_uid, msgid=self.next_id, thrid=thread.thrid if thread else self.next_id,
+        msgid = int(mid, 16) if mid else self.next_id
+        m = Msg(uid=self.next_uid, msgid=msgid, thrid=thread.thrid if thread else int(tid, 16) if tid else msgid,
                 raw=raw if raw is not None else message(**mail),
                 date=date or datetime(2026, 11, 1, 9, self.next_uid % 60, tzinfo=timezone.utc),
                 labels={*(["\\Inbox"] if inbox else []), *labels}, flags={*(["\\Seen"] if seen else []),
@@ -373,6 +376,18 @@ def fake_security(bin_dir: Path, items: dict[tuple[str, str], str] | None = None
     script.write_text(SECURITY.format(python=sys.executable))
     script.chmod(0o755)
     return script
+
+
+def hexid(name: str) -> str:
+    """A Gmail-style hex id for a test's short name, such as id-g1."""
+    return hashlib.sha1(name.encode()).hexdigest()[:15]
+
+
+def serve_with(fake: FakeGmail) -> list[str]:
+    """The command that runs the Work queue server in its own process, connecting to `fake` instead of Gmail."""
+    return [sys.executable, "-c", "import imaplib, runpy; from work_queue import gmail_imap; "
+            f"gmail_imap.connect = lambda: imaplib.IMAP4('127.0.0.1', {fake.port}, timeout=10); "
+            "runpy.run_module('work_queue.server', run_name='__main__')"]
 
 
 def keychain_items(bin_dir: Path) -> dict[tuple[str, str], str]:

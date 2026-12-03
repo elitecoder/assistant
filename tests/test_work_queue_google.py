@@ -153,6 +153,7 @@ def test_a_fetch_answer_parses_labels_flags_dates_and_bodies():
     assert gmail_imap.label_ids(found[7]) == {"INBOX", "STARRED"}
     assert gmail_imap.label_ids(found[8]) == {"UNREAD"}
     assert gmail_imap.label_ids({"labels": {"\\Trash"}, "flags": {"\\Seen"}}) == {"TRASH"}
+    assert gmail_imap.label_ids({"labels": set(), "flags": {"\\Seen", "\\Flagged"}}) == {"STARRED"}
 
 
 def test_uids_go_as_ranges_and_ids_must_be_gmails_hex_ids():
@@ -282,6 +283,11 @@ def test_calendar_runs_its_reader_with_pinned_libraries_and_never_puts_the_addre
     assert line.startswith("run --no-project --quiet --with icalendar==7.3.0 --with recurring-ical-events==3.8.2 python ")
     assert line.endswith(f"work_queue/ical_today.py {ACCT}") and "private-" not in line
     assert "private-" not in "\n".join(calls(wq.bin, "security"))
+
+
+def test_the_calendar_reader_runs_with_the_libraries_ci_installs():
+    workflow = (tools.REPO / ".github/workflows/quality.yml").read_text().split()
+    assert workflow.count(gcal.ICALENDAR) == 2 and workflow.count(gcal.RECURRING) == 2
 
 
 def test_the_calendar_link_shortens_gmail_and_group_addresses():

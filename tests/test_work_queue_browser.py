@@ -2,7 +2,7 @@
 
 Done marks live on the server, so they survive a fresh browser. Send to
 Assistant writes a TODO into a temporary store. Approving Gmail and applying
-moves it to Trash through a fake gog.
+moves it to Trash through a fake Gmail IMAP server.
 
 With $WQ_BROWSER_COVERAGE set to a file path, every page here records the V8
 coverage of the page's script (work_queue/page.py JS), and the module writes it
@@ -27,6 +27,7 @@ pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import Error, sync_playwright  # noqa: E402
 
 from assistant import pointers  # noqa: E402
+from fake_gmail import ACCT, ALL_MAIL, TRASH, hexid, mail, serve_with  # noqa: E402, F401
 from work_queue import config, page, refresh, server, triage  # noqa: E402
 from work_queue_fakes import (VERDICT, Model, calls, chromium_missing, fake_tool, first_line, gh_pr, raises,  # noqa: E402, F401
                               require_chromium, spare_port, wq)
@@ -45,7 +46,7 @@ SCRIPTS: list[dict] = []
 
 
 def snapshot() -> dict:
-    gmail_rows = [{**MAIL, "key": "gmail:1", "account": "me@example.com", "msg_ids": ["m1"], "group": "news",
+    gmail_rows = [{**MAIL, "key": "gmail:1", "account": "me@example.com", "msg_ids": [hexid("m1")], "group": "news",
                    "title": "Digest", "subject": "Digest", "reason": "A mailing list or newsletter.", "addr": "news@list.example",
                    "unsub_url": "", "link": "https://mail.google.com/mail/#inbox/t1"}]
     outlook_rows = [{**MAIL, "key": "mail:1", "group": "gh", "title": "PR merged", "subject": "PR merged", "reason": "GitHub.",
@@ -121,15 +122,15 @@ def pro_mode(wq) -> None:
 
 
 @pytest.fixture
-def served(wq, monkeypatch):
+def served(wq, mail, monkeypatch):
     require_chromium(monkeypatch)
     pro_mode(wq)
     write_page(snapshot())
-    fake_tool(wq.bin, "gog", [("gmail trash m1", {"ok": True}), ("gmail get m1", {"message": {"labelIds": ["TRASH"]}})])
+    mail.add(mid=hexid("m1"))
     port = spare_port()
     wq.sources({"port": port})
     env = {**os.environ, "PYTHONPATH": f"{REPO}{os.pathsep}{REPO / 'src'}"}
-    proc = subprocess.Popen([sys.executable, "-m", "work_queue.server"], cwd=REPO, env=env, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(serve_with(mail), cwd=REPO, env=env, stdout=subprocess.PIPE, text=True)
     assert first_line(proc).startswith("Serving the Work queue")
     yield f"http://127.0.0.1:{port}/"
     proc.terminate()
@@ -161,7 +162,7 @@ def text(tab, selector: str) -> str:
     return tab.locator(selector).first.text_content()
 
 
-def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail(served, wq):
+def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail(served, wq, mail):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         first = browser.new_page()
@@ -212,6 +213,7 @@ def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail
         fresh.locator("#ap-apply").click()
         fresh.wait_for_function("document.querySelector('.ap-row[data-key=\"gmail:1\"] .ap-status').textContent"
                                 " === 'In Gmail Trash, verified'", timeout=15000)
+        assert [m.folder for m in mail.messages] == [TRASH]
 
         phone = browser.new_context(viewport={"width": 375, "height": 800}).new_page()
         phone.goto(served + "#all")
@@ -228,8 +230,10 @@ NOT_RECORDED = ("Assistant couldn't record this action, so it didn't run it. "
                 "Check that your disk isn't full, then try again")
 
 
-def held_page(wq, keys) -> None:
-    """Gmail rows that are in Trash, each with an undo approved."""
+def held_page(wq, keys, mail=None) -> None:
+    """Gmail rows that are in Trash, each with an undo approved, and their messages in the fake Gmail's Trash."""
+    for k in keys if mail else ():
+        mail.add(mid=hexid(f"id-{k}"), trash=True, inbox=False)
     write_page({"built": "now", "gmail": {"me@example.com": [gmail_row(k, "news") for k in keys]},
                 "status": [{"name": "Gmail", "state": "ok", "detail": f"read {len(keys)} items"}]})
     decided = "2026-11-02T10:00:00+00:00"
@@ -258,12 +262,11 @@ def test_an_undo_the_record_refuses_leaves_the_row_in_trash_says_why_and_can_be_
         browser.close()
 
 
-def test_two_rows_held_for_different_reasons_each_say_theirs_and_the_bar_gives_each_once(site, wq):
-    held_page(wq, ["g1", "g2", "g3"])
-    fake_tool(wq.bin, "gog", [("messages modify id-g2", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify id-g3", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify", {"ok": True})])
-    server.effects.begin("gmail.untrash", {"account": "me@example.com", "msgs": ["id-g1"], "row": server.pointers.row_pointer("g1")},
+def test_two_rows_held_for_different_reasons_each_say_theirs_and_the_bar_gives_each_once(site, wq, mail):
+    held_page(wq, ["g1", "g2", "g3"], mail)
+    mail.messages[1].refuse = mail.messages[2].refuse = "quota exceeded"
+    server.effects.begin("gmail.untrash", {"account": "me@example.com", "msgs": [hexid("id-g1")],
+                                           "row": server.pointers.row_pointer("g1")},
                          {"kind": "decision", "ref": server.pointers.row_pointer("g1"), "at": "2026-11-02T10:00:00+00:00"})
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -398,9 +401,9 @@ def test_a_save_that_needs_a_sign_in_is_on_the_page_before_its_last_try(site, wq
         browser.close()
 
 
-def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(site, wq):
-    held_page(wq, ["g1"])
-    fake_tool(wq.bin, "gog", [("messages modify", {"exit": 1, "stderr": "quota exceeded"})])
+def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(site, wq, mail):
+    held_page(wq, ["g1"], mail)
+    mail.messages[0].refuse = "quota exceeded"
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         tab = browser.new_page()
@@ -411,9 +414,10 @@ def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(si
         tab.wait_for_function("document.querySelector('.ap-row[data-key=\"g1\"] .ap-status').textContent.includes('quota exceeded')")
         assert status_of(tab, "g1").startswith(f"{IN_TRASH} · Undo not done: ")
         assert text(tab, "#ap-count") == "0 approved, 1 to reopen" and tab.locator("#ap-apply").is_enabled()
-        fake_tool(wq.bin, "gog", [("messages modify", {"ok": True}), ("gmail get", {"message": {"labelIds": ["INBOX"]}})])
+        mail.messages[0].refuse = ""
         tab.locator("#ap-apply").click()
         wait_text(tab, '.ap-row[data-key="g1"] .ap-status', "Back in your inbox")
+        assert mail.messages[0].folder == ALL_MAIL and "\\Inbox" in mail.messages[0].labels
         wait_text(tab, "#ap-msg", "Last run: 1 of 1 verified")
         cov.snap()
         browser.close()
@@ -494,13 +498,14 @@ def slack_row(key: str, group: str, n: int) -> dict:
                                          "after_n": 1}}
 
 
-def mail(key: str, group: str, addr: str, subject: str, **extra) -> dict:
+def outlook_mail(key: str, group: str, addr: str, subject: str, **extra) -> dict:
     return {**MAIL, "key": key, "group": group, "title": subject or "(no subject)", "subject": subject, "addr": addr,
             "reason": "Automated.", "link": f"https://outlook.office.com/{key}", **extra}
 
 
 def gmail_row(key: str, group: str, addr: str = "digest@list.example", unsub: str = "") -> dict:
-    return {**MAIL, "key": key, "account": "me@example.com", "msg_ids": [f"id-{key}"], "group": group, "title": f"Mail {key}",
+    return {**MAIL, "key": key, "account": "me@example.com", "msg_ids": [hexid(f"id-{key}")], "group": group,
+            "title": f"Mail {key}",
             "subject": f"Mail {key}", "reason": "A newsletter.", "addr": addr, "unsub_url": unsub,
             "link": f"https://mail.google.com/mail/#inbox/{key}"}
 
@@ -509,9 +514,9 @@ def rich_snapshot() -> dict:
     slack = [slack_row("s-open", "open", 1), slack_row("s-done-v", "last", 2), slack_row("s-done-nv", "last", 3),
              slack_row("s-undone", "moved", 4), slack_row("s-undo", "moved", 5), slack_row("s-gone", "last", 7),
              {**slack_row("s-unread", "unread", 6), "ctx": {"error": "gone"}}]
-    outlook = [mail("o-act", "act", "ana@example.com", "Can you review?"), mail("o-read", "read", "", ""),
-               mail("a1", "gh", "longsender@example.com", "Hi"), mail("b1", "bulk", "same@example.com", "Same"),
-               mail("b2", "bulk", "same@example.com", "Same")]
+    outlook = [outlook_mail("o-act", "act", "ana@example.com", "Can you review?"), outlook_mail("o-read", "read", "", ""),
+               outlook_mail("a1", "gh", "longsender@example.com", "Hi"), outlook_mail("b1", "bulk", "same@example.com", "Same"),
+               outlook_mail("b2", "bulk", "same@example.com", "Same")]
     gmail = [gmail_row("g-act", "act", "friend@example.com"), gmail_row("g-look", "unsorted", "friend@example.com")]
     gmail += [gmail_row(k, "news") for k in ("g-plain", "g-approve", "g-done-v", "g-done-nv", "g-err", "g-undone",
                                              "g-keep", "g-undo-done", "g-undo")]
@@ -1088,7 +1093,7 @@ def test_a_missing_chromium_skips_the_browser_tests_instead_of_failing_them(tmp_
 
 def agents_snapshot() -> dict:
     slack = [{**slack_row("s-open", "open", 1), "title": "#general: Can you look?"}]
-    outlook = [mail("o-act", "act", "ana@example.com", "Can you review?")]
+    outlook = [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")]
     gmail = [gmail_row("g-act", "act", "friend@example.com")]
     verdicts = {pr(3)["link"]: AGENT, gmail[0]["link"]: AGENT, pr(1)["link"]: VERDICT}
     return {"built": "now", "github": [pr(n) for n in range(1, 5)], "slack": slack, "outlook": outlook,
@@ -1517,8 +1522,8 @@ def email(key: str, group: str, account: str = "", **extra) -> dict:
     base = {**MAIL, "key": key, "group": group, "title": f"Mail {key}", "subject": f"Mail {key}", "reason": "A reason.",
             "addr": f"{key}@example.com", "link": f"https://outlook.office.com/{key}"}
     if account:
-        base.update(key=row_key(key), account=account, msg_ids=[f"id-{key}"], tid=f"t-{key}", unsub_url="", archived=False,
-                    link=f"https://mail.google.com/mail/#inbox/t-{key}")
+        base.update(key=row_key(key), account=account, msg_ids=[hexid(f"id-{key}")], tid=hexid(f"t-{key}"), unsub_url="",
+                    archived=False, link=f"https://mail.google.com/mail/#inbox/{hexid(f't-{key}')}")
     return {**base, **extra}
 
 
@@ -1595,7 +1600,17 @@ def test_the_email_tab_holds_outlook_each_gmail_account_and_unsubscribe_and_old_
         browser.close()
 
 
-def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals(site, wq):
+def gmail_mailbox(mail) -> dict:
+    """The fake Gmail's side of mailbox_snapshot: g-act unread in the inbox, g-news two messages, one unread, and
+    g-bad a conversation Gmail refuses to change. Returns the first message of each, by name."""
+    made = {"g-act": mail.add(tid=hexid("t-g-act")), "g-news": mail.add(tid=hexid("t-g-news")),
+            "g-bad": mail.add(tid=hexid("t-g-bad"), seen=True)}
+    mail.add(made["g-news"], seen=True)
+    made["g-bad"].refuse = "quota exceeded"
+    return made
+
+
+def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals(site, wq, mail):
     now_ms = int(time.time() * 1000)
     snap = mailbox_snapshot()
     wq.sources({"gmail": {"accounts": [ACCT_A, ACCT_B]}})
@@ -1605,12 +1620,7 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         "https://outlook.office.com/o-act3": {"state": "dropped", "until": 0},
         mk("o-act3"): {"state": "dropped", "until": 0},
         mk("g-news2"): {"state": "snoozed", "until": now_ms - 1000}})
-    fake_tool(wq.bin, "gog", [
-        ("thread modify t-g-bad", {"exit": 1, "stderr": "quota exceeded"}),
-        ("thread modify", {}),
-        ("thread get t-g-act", {"seq": [{"thread": {"messages": [{"id": "1", "labelIds": ["UNREAD"]}]}},
-                                        {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX", "UNREAD"]}]}}]}),
-        ("thread get t-g-news", {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX"]}, {"id": "2"}]}})])
+    made = gmail_mailbox(mail)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         tab = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -1657,7 +1667,8 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         assert tab.locator(f"{em('g-news')} .em-readbtn").is_hidden() and tab.locator(f"{em('g-news')} .pr-pill.amber").is_hidden()
         tab.locator(f"{em('g-bad')} .em-archive").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === \"Not done: Gmail didn't make "
-                              "the change: gog gmail thread failed: quota exceeded. Nothing changed on the page.\")")
+                              f"the change: Gmail refused changing INBOX for {ACCT_A}: quota exceeded. Nothing changed on "
+                              "the page.\")")
         assert tab.locator(em("g-bad")).is_visible() and tab.locator(f"{em('g-bad')} .em-archive").is_enabled()
 
         # Snooze, then Show hidden email lists every hidden email with why, and Undo brings it back.
@@ -1682,7 +1693,8 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         tab.locator(f"{em('g-act')} .em-undo").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === 'Moved back to your Gmail inbox.')")
         tab.wait_for_function("t => !document.querySelector(t).classList.contains('em-gone')", arg=em("g-act"))
-        assert calls(wq.bin, "gog")[-2] == f"gmail thread modify t-g-act --add INBOX -a {ACCT_A} -j"
+        assert mail.commands("STORE")[-1] == f'UID STORE {made["g-act"].uid} +X-GM-LABELS ("\\\\Inbox")'
+        assert "\\Inbox" in made["g-act"].labels and "\\Seen" not in made["g-act"].flags
         tab.route("**/api/mark", lambda route: route.fulfill(status=500, body="nope"))
         tab.locator(f"{em('o-act')} .em-undo").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === 'Not saved: 500')")
@@ -1839,7 +1851,7 @@ def fb_seed(wq) -> dict:
               "blocked": True},
              {"key": row, "title": "o/r#3: Change 3", "source": "GitHub", "effort": "Quick", "reason": "Go", "blocked": False}]
     write_page({"built": "now", "github": [pr(n) for n in range(1, 9)], "status": [],
-                "outlook": [mail("o-act", "act", "ana@example.com", "Can you review?")],
+                "outlook": [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")],
                 "gmail": {"me@example.com": [gmail_row("g-news", "news")]},
                 "triage": {"rows": {row: verdict}, "start": start, "changes": None, "waiting": 0, "skipped": 0, "note": "",
                            "failed": []}})
@@ -2643,14 +2655,10 @@ def test_a_row_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_i
         browser.close()
 
 
-def test_an_email_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_itself(site, wq):
+def test_an_email_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_itself(site, wq, mail):
     write_page(mailbox_snapshot())
     wq.sources({"gmail": {"accounts": [ACCT_A, ACCT_B]}})
-    fake_tool(wq.bin, "gog", [
-        ("thread modify", {}),
-        ("thread get t-g-act", {"seq": [{"thread": {"messages": [{"id": "1", "labelIds": ["UNREAD"]}]}},
-                                        {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX", "UNREAD"]}]}}]}),
-        ("thread get t-g-news", {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX"]}, {"id": "2"}]}})])
+    gmail_mailbox(mail)
     block_the_feedback_file(wq)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -2954,7 +2962,7 @@ def layout_seed(wq) -> dict:
     github = [pr(n) for n in range(1, 11)]
     github[7] = {**pr(8), "title": "o/r#8: " + "A long title that goes on and on about the change " * 2}
     write_page({"built": "now", "github": github, "status": [],
-                "outlook": [mail("o-act", "act", "ana@example.com", "Can you review?")],
+                "outlook": [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")],
                 "gmail": {"me@example.com": [gmail_row("g-news", "news")]},
                 "triage": {"rows": {row: verdict, pr(9)["key"]: {**AGENT, "lane": "week"}}, "start": start, "changes": None,
                            "waiting": 0, "skipped": 0, "note": "", "failed": []}})

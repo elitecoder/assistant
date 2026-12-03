@@ -16,6 +16,7 @@ import pytest
 
 from assistant import effects, goals, pointers, records, telemetry, todostore, triage as policy_triage
 from work_queue import config, ready, refresh, server, todo_result, traces, triage
+from fake_gmail import mail  # noqa: F401
 from work_queue_fakes import Env, MODEL_ENV, Model, fake_claude, fake_tool, gh_pr, use_fakes, wq  # noqa: F401
 from test_work_queue_inputs import NOW
 
@@ -671,14 +672,13 @@ def test_the_work_queue_gives_an_effect_its_rows_trace(wq):
     assert effects.history(trace="")[0]["id"] == ef2  # a row with no id gives the effect none
 
 
-def test_each_place_that_begins_an_effect_gives_it_the_trace_of_the_row_it_acts_on(wq, monkeypatch):
-    from test_work_queue_actions import KEY, gmail, thread
-    from test_work_queue_effects import gmail_job, gog_trash, unsub_job
-    gmail(wq, thread([]))
+def test_each_place_that_begins_an_effect_gives_it_the_trace_of_the_row_it_acts_on(wq, mail, monkeypatch):
+    from test_work_queue_actions import KEY, convo
+    from test_work_queue_effects import gmail_job, mids, unsub_job
+    convo(mail, ["INBOX"])
     traces.stamp([[server.EMAIL_MARK + KEY], ["g1"], ["u1"]])
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 200
-    gog_trash(wq)
-    server.apply_gmail(gmail_job("g1"))
+    server.apply_gmail(gmail_job("g1", mids(mail)))
     monkeypatch.setattr(server, "unsafe_target", lambda url: "")
 
     class Opener:
@@ -1205,15 +1205,15 @@ def test_a_blocker_that_looks_gone_is_recorded_the_first_time_only(wq):
     assert len(of_kind("check")) == 2  # the saved checks can't be read, so nothing says it was noted
 
 
-def test_for_an_email_row_the_verdict_the_task_and_the_effect_name_the_same_row(wq):
+def test_for_an_email_row_the_verdict_the_task_and_the_effect_name_the_same_row(wq, mail):
     from test_work_queue_actions import ACCT
-    from test_work_queue_effects import gmail_job, gog_trash
-    from test_work_queue_inputs import gmail_fakes
-    gmail_fakes(wq)
+    from test_work_queue_effects import gmail_job
+    from test_work_queue_inputs import gmail_mail
+    made = gmail_mail(mail)
     wq.sources({"gmail": {"accounts": [ACCT]}})
     refresh.run(now=NOW, model=Model())
     emails = json.loads(refresh.emails_path().read_text())
-    key = next(k for k, v in emails.items() if v["tid"] == "t1")
+    key = next(k for k, v in emails.items() if v["tid"] == made["t1"].tid)
     verdict = next(e for e in of_kind("triage_verdict", source="gmail") if e["subject"] == pointers.row_pointer(key))
     mark = server.EMAIL_MARK + key
     assert verdict["trace"] == traces.lookup(mark) != ""
@@ -1221,8 +1221,7 @@ def test_for_an_email_row_the_verdict_the_task_and_the_effect_name_the_same_row(
     server.queue_todo({"key": mark, "url": "https://mail.google.com/mail/u/0/#inbox/t1", "title": "Email: Lunch?"})
     [task] = [e for e in of_kind("task") if e["trace"] == verdict["trace"]]
     traces.stamp([[key, mark]])  # a row that is also waiting for approval is keyed by both
-    gog_trash(wq)
-    server.apply_gmail(gmail_job(key, ["m1"]))
+    server.apply_gmail(gmail_job(key, [made["t1"].mid]))
     [effect] = of_kind("effect")
     assert effect["fields"]["target"] == verdict["subject"] and effect["trace"] == verdict["trace"] == task["trace"]
 

@@ -174,7 +174,7 @@ def gmail_mail(mail):
     t["t1b"] = mail.add(t["t1"], inbox=False, subject="Re: Lunch?", frm="Ana <ana@friends.com>", body="Or Friday")
     t["t2"] = mail.add(seen=True, date=old, raw=mime(("image/png", ""), ("text/html", "<style>x{}</style><p>Look</p><br>here"),
                                                    Subject="Photos", From="Bo <bo@friends.com>", To=ACCT))
-    t["t3"] = mail.add(seen=True, raw=mime(["related", ("text/plain", "a link")], ("attachment", "not this"), kind="alternative",
+    t["t3"] = mail.add(seen=True, raw=mime(("attachment", "not this"), ["alternative", ["related", ("text/plain", "a link")]],
                                            Subject="Read later", From=f"Me <{ACCT}>", To=ACCT))
     t["t4"] = mail.add(seen=True, category="updates", raw=mime(
         ("text/html", "<div>Top stories</div>"), Subject="Weekly digest", From="News <news@list.example>", To=ACCT,

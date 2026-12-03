@@ -111,6 +111,34 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
     can crash or garble the page, and a problem with the token file no longer
     stops the page from being built.
 
+### Changed
+- The Work queue reads Gmail and Google Calendar with no Google Cloud project,
+  so their sign-ins no longer expire every 7 days. Gmail signs in to Gmail's
+  IMAP server with a Google app password, and Calendar downloads each
+  account's secret address in iCal format. Each secret is one item in your
+  macOS Keychain (`assistant-work-queue-gmail` or
+  `assistant-work-queue-gcal`), read inside the process and never written to
+  `sources.json`, a log, or the page. The `gog` CLI is no longer used.
+  - To move over, run `bin/work-queue-setup.py link gmail --account
+    you@gmail.com` and `bin/work-queue-setup.py link calendar --account
+    you@gmail.com` for each account. Each prints the steps to create the app
+    password (it needs 2-Step Verification) or to find the secret iCal
+    address, asks for it without showing it, tries it read-only, and only
+    then keeps it. Until you do, the page and `status` name the exact command
+    for each account with no Keychain item. `unlink` removes the item, and
+    `unlink gmail --account you@gmail.com` removes just one account.
+  - Gmail rows keep their thread ids, links, and keys, so your marks and
+    approvals carry over. Reading opens All Mail read-only and never marks
+    mail read. **Archive**, **Mark read**, **Undo**, and **Apply approvals**
+    (Trash and back) change Gmail over IMAP, and still report a change only
+    when a fresh read confirms it. A connection that breaks during a change
+    is recorded as unknown, not failed.
+  - Calendar shows the events on your local day, with repeating events, moved
+    and skipped occurrences, and all-day events as Google Calendar shows them,
+    through the icalendar and recurring-ical-events libraries, which `uv`
+    runs. Events that Google didn't create, such as an invitation from
+    Outlook, link to your calendar's day instead of the event.
+
 ### Added
 - Assistant now updates by downloading main from GitHub, with no git. It's on
   by default; `"self_update": {"download": false}` in
