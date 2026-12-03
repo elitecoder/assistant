@@ -199,8 +199,6 @@ class Gmail:
 
     def close(self) -> None:
         conn, self.conn = self.conn, None
-        if conn is None:
-            return
         try:
             conn.logout()
         except (imaplib.IMAP4.error, OSError):
@@ -258,8 +256,7 @@ class Gmail:
         for n in range(0, len(listed), CHUNK):
             for category in CATEGORIES:
                 for uid in self.search("UID", uid_set(listed[n:n + CHUNK]), *raw(f"category:{category}")):
-                    if uid in out:
-                        out[uid]["labels"].add(f"CATEGORY_{category.upper()}")
+                    out[uid]["labels"].add(f"CATEGORY_{category.upper()}")
         return out
 
     def thread_uids(self, tids) -> list[int]:

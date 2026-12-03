@@ -163,6 +163,26 @@ def test_an_answer_that_leaves_out_a_messages_ids_or_date_is_an_error(mail, omit
         gmail.rows(ACCT)
 
 
+def test_folders_are_found_by_their_special_use_flag_quoted_or_not():
+    listed = [b'(\\HasNoChildren) "/" INBOX', b'(\\All \\HasNoChildren) "/" "[Gmail]/All \\"Mail\\""',
+              b'(\\Trash) "/" Trash', b"* not a folder line", None]
+    assert gmail_imap.folders(listed) == {"\\HasNoChildren": "INBOX", "\\All": '[Gmail]/All "Mail"', "\\Trash": "Trash"}
+
+
+@pytest.mark.parametrize("word, message", [
+    ("SEARCH", f"Gmail refused a search for {ACCT}: UID command error: BAD [b'Could not parse command']"),
+    ("STORE", f"Gmail refused changing INBOX for {ACCT}: UID command error: BAD [b'Could not parse command']"),
+])
+def test_a_command_gmail_answers_bad_is_refused_and_says_so(mail, word, message):
+    m = mail.add(subject="Hi")
+    mail.bad[word] = "Could not parse command"
+    with gmail_imap.Gmail(ACCT) as box:
+        box.open(gmail_imap.ALL, write=True)
+        with pytest.raises(gmail_imap.Refused if word == "STORE" else tools.SourceError) as found:
+            box.search("ALL") if word == "SEARCH" else box.store([m.uid], "-", "INBOX")
+    assert str(found.value) == message
+
+
 def test_a_date_gmail_sends_that_cant_be_read_is_an_error():
     with pytest.raises(tools.SourceError, match="Gmail sent a date it can't read: 'yesterday'"):
         gmail_imap.parse_fetch([b'1 (UID 7 INTERNALDATE "yesterday")'])
@@ -179,6 +199,7 @@ def test_a_change_in_a_folder_opened_read_only_is_refused(mail):
 
 def test_uids_go_as_ranges_and_ids_must_be_gmails_hex_ids():
     assert gmail_imap.uid_set([9, 1, 2, 3, 7, 3]) == "1:3,7,9" and gmail_imap.uid_set([4]) == "4"
+    assert gmail_imap.uid_set([]) == ""
     assert gmail_imap.any_of("X-GM-THRID", [1, 2, 3]) == ["OR", "X-GM-THRID", "1", "OR", "X-GM-THRID", "2",
                                                           "X-GM-THRID", "3"]
     assert gmail_imap.number("18c0a") == 0x18c0a

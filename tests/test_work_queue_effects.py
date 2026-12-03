@@ -214,6 +214,12 @@ def test_putting_a_trashed_conversation_back_is_linked_to_the_trash_it_reverses(
     assert (untrash["class"], untrash["undoes"], untrash["verified"]) == ("gmail.untrash", trash["id"], True)
 
 
+def test_mail_already_in_trash_is_verified_without_moving_it_again(wq, mail):
+    ids = mids(mail, trash=True)
+    out = server.apply_gmail(gmail_job(ids=ids))
+    assert (out["g1"]["status"], out["g1"]["verified"]) == ("done", True) and mail.commands("MOVE") == []
+
+
 def test_a_restore_that_leaves_the_mail_outside_the_inbox_is_not_verified(wq, mail):
     mail.restore_to_inbox = False
     out = server.apply_gmail(gmail_job(ids=mids(mail, trash=True), undo=True))

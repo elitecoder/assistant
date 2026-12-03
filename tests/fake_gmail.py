@@ -4,8 +4,8 @@ FakeGmail listens on 127.0.0.1 and speaks the part of IMAP the Work queue uses, 
 SELECT and EXAMINE, and UID SEARCH, FETCH, STORE, and MOVE. Its mail lives in memory, in two folders: All Mail and
 Trash. Like Gmail, it writes system labels such as \\Inbox unquoted, puts UID after a message's body, and refuses a
 change in a folder opened read-only. Each Msg can refuse a change (`refuse`), answer OK and change nothing (`stuck`), or
-leave items out of a FETCH answer (`omit`); the server can hang up on a command (`hangup`), and a restore from Trash
-can land outside the inbox (`restore_to_inbox`). `before` runs a function before a command, and `log` keeps every command, without the password.
+leave items out of a FETCH answer (`omit`); the server can answer a command NO (`refuse`) or BAD (`bad`) or hang up on
+it (`hangup`), and a restore from Trash can land outside the inbox (`restore_to_inbox`). `before` runs a function before a command, and `log` keeps every command, without the password.
 
 `fake_security` writes a `security` that keeps items in a JSON file next to it, and logs only its arguments.
 """
@@ -95,6 +95,7 @@ class FakeGmail:
         self.messages: list[Msg] = []
         self.log: list[str] = []
         self.refuse: dict[str, str] = {}
+        self.bad: dict[str, str] = {}
         self.hangup: set[str] = set()
         self.before: dict[str, object] = {}
         self.restore_to_inbox = True
@@ -163,6 +164,9 @@ class FakeGmail:
                         return
                     if command in fake.refuse:
                         self.send(f"{tag} NO {fake.refuse[command]}")
+                        continue
+                    if command in fake.bad:
+                        self.send(f"{tag} BAD {fake.bad[command]}")
                         continue
                     answer = getattr(self, "do_" + command.lower(), None)
                     if answer is None:

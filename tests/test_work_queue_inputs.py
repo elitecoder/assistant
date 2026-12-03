@@ -251,6 +251,12 @@ def test_headers_in_raw_utf8_or_encoded_words_read_as_gmail_shows_them(mail):
         "Café réunion", "Jörg Müller", "jorg@example.de", ["Ana Lée <me@example.com>"], "À bientôt")
 
 
+def test_a_body_in_a_charset_python_doesnt_know_reads_as_utf8(mail):
+    mail.add(raw=("Subject: Hi\r\nFrom: ana@friends.com\r\nContent-Type: text/plain; charset=x-made-up\r\n"
+                  "Content-Transfer-Encoding: 8bit\r\n\r\nGrüße\r\n").encode())
+    assert gmail.rows(ACCT)[0]["body"] == "Grüße"
+
+
 def test_addresses_read_as_they_were_written(mail):
     shop = mail.add(subject="Receipt", frm="bob@shop.com <bob@shop.com>", to="Shop.com <me@example.com>")
     note = mail.add(subject="Groceries", frm=f"{ACCT} <{ACCT}>")
