@@ -34,9 +34,9 @@ CHECKS = (
     (
         "a trash that can't be recorded isn't sent to Gmail",
         S,
-        "            continue\n        with effect_guard(ef):\n            errors = [r[\"error\"]",
-        "            pass\n        with effect_guard(ef):\n            errors = [r[\"error\"]",
-        W + "test_a_trash_that_cant_be_recorded_makes_no_gog_call",
+        "            continue\n        with effect_guard(ef):\n            try:\n                read = move_messages(",
+        "            pass\n        with effect_guard(ef):\n            try:\n                read = move_messages(",
+        W + "test_a_trash_that_cant_be_recorded_never_reaches_gmail",
     ),
     (
         "an unsubscribe that can't be recorded isn't sent",
@@ -259,15 +259,15 @@ CHECKS = (
     (
         "a confirmed Gmail action is recorded as verified",
         S,
-        '        effects.finish(ef, "done", verified=True)\n',
-        '        effects.finish(ef, "done")\n',
+        '    effects.finish(ef, "done", verified=True)\n    return ""\n',
+        '    effects.finish(ef, "done")\n    return ""\n',
         W + "test_a_confirmed_archive_records_its_intent_then_a_verified_result",
     ),
     (
         "a Gmail change that fails is recorded as failed",
         S,
-        '            effects.finish(ef, "failed", error="tool failed")\n            return 502',
-        '            effects.finish(ef, "done")\n            return 502',
+        '    except tools.SourceError as exc:\n        effects.finish(ef, "failed", error="tool failed")\n',
+        '    except tools.SourceError as exc:\n        effects.finish(ef, "done")\n',
         W + "test_a_failed_or_unconfirmed_gmail_action_still_gets_its_result",
     ),
     (
@@ -630,8 +630,8 @@ CHECKS = (
     (
         "an undo Gmail refuses leaves the row done, with the reason",
         S,
-        '                out[key] = ({**entry(read_map("applied.json"), key), "error": errors[0]} if undo\n',
-        '                out[key] = ({**entry(read_map("applied.json"), key), "error": errors[0]} if False\n',
+        '                out[key] = ({**entry(read_map("applied.json"), key), "error": str(exc)} if undo\n',
+        '                out[key] = ({**entry(read_map("applied.json"), key), "error": str(exc)} if False\n',
         W + "test_an_undo_gmail_itself_refuses_keeps_the_row_in_trash_and_the_next_apply_puts_it_back",
     ),
     (

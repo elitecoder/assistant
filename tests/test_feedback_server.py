@@ -12,7 +12,8 @@ import pytest
 from assistant import effects, feedback, pointers, todostore
 from work_queue import config, page, refresh, server, traces
 from feedback_fakes import comes_back, hold_lock
-from work_queue_fakes import fake_tool, wq  # noqa: F401
+from fake_gmail import mail  # noqa: F401
+from work_queue_fakes import wq  # noqa: F401
 from test_work_queue_actions import http, pro  # noqa: F401
 
 LINK = "https://acme.slack.com/archives/C1/p111"
@@ -38,9 +39,15 @@ def stored(home) -> list[dict]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
+@pytest.fixture(autouse=True)
+def gmail_server(wq, mail):
+    wq.gmail = mail
+
+
 def seed(wq, monkeypatch=None, labels=()) -> dict:
     """The files a refresh leaves: ids for the rows, what the refresh saved about each, candidates, a Gmail thread, and
-    a task for a sent row."""
+    a task for a sent row. The thread starts unread in the inbox, or archived when labels has INBOX, which is how a
+    move back to the inbox reads back."""
     ids = iter(f"tr-{n:016x}" for n in range(1, 99))
     if monkeypatch:
         monkeypatch.setattr(traces, "new_trace_id", lambda: next(ids))
@@ -48,10 +55,12 @@ def seed(wq, monkeypatch=None, labels=()) -> dict:
     config.write_json(refresh.rowctx_path(), {
         LINK: {"source": "slack", "who": WHO}, PR: {"source": "github"}, GMAIL_MARK: {"source": "gmail", "who": WHO},
         CAND: {"source": "gmail", "who": WHO}, OMARK: {"source": "outlook"}, "https://outlook.office.com/o1": {"source": "outlook"}})
-    config.write_json(refresh.candidates_path(), {CAND: {"kind": "gmail", "account": ACCT, "msg_ids": ["m1"], "link": LINK, "mk": GMAIL_MARK}})
+    trashed = wq.gmail.add()
+    config.write_json(refresh.candidates_path(), {CAND: {"kind": "gmail", "account": ACCT, "msg_ids": [trashed.mid],
+                                                         "link": LINK, "mk": GMAIL_MARK}})
     wq.sources({"gmail": {"accounts": [ACCT]}})
-    config.write_json(refresh.emails_path(), {GKEY: {"account": ACCT, "tid": "t1"}})
-    fake_tool(wq.bin, "gog", [("thread modify", {}), ("thread get", {"thread": {"messages": [{"id": "m0", "labelIds": list(labels)}]}})])
+    thread = wq.gmail.add(inbox="INBOX" not in labels)
+    config.write_json(refresh.emails_path(), {GKEY: {"account": ACCT, "tid": thread.tid}})
     return {"sent": traces.lookup(LINK)}
 
 

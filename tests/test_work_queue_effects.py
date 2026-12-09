@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 
 from assistant import effects, pointers
-from test_work_queue_actions import ACCT, KEY, gmail, gog_calls, thread
+from fake_gmail import TRASH, fake_security, mail  # noqa: F401
+from test_work_queue_actions import ACCT, KEY, convo
 from test_work_queue_server import AT, closed_port, unsub_site  # noqa: F401
-from work_queue import config, refresh, server
-from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
+from work_queue import config, gmail_imap, keychain, refresh, server
+from work_queue_fakes import wq  # noqa: F401
 
 LATER = "2026-11-02T11:00:00+00:00"
 NOON = datetime(2026, 11, 2, 11, 30, tzinfo=timezone.utc).timestamp()  # after AT and LATER
@@ -44,87 +45,87 @@ def recorded(wq) -> list[dict]:
     return list(reversed(effects.history(limit=1000)))
 
 
-def gog_trash(wq, ids=("m1",), labels=("TRASH",)):
-    fake_tool(wq.bin, "gog", [("gmail trash", {"ok": True}), ("messages modify", {"ok": True}),
-                              ("gmail get", {"message": {"labelIds": list(labels)}})])
+def mids(mail, n=1, **kw) -> list[str]:
+    """The ids of n new messages in the fake Gmail: in the inbox, or in Trash with trash=True."""
+    return [mail.add(inbox=not kw.get("trash"), **kw).mid for _ in range(n)]
 
 
-def gmail_job(key="g1", ids=("m1",), at=AT, undo=False):
+def gmail_job(key="g1", ids=(), at=AT, undo=False):
     return [(key, {"kind": "gmail", "account": ACCT, "msg_ids": list(ids), "decided_at": at,
                    "title": SUBJECT, "from": SENDER}, undo)]
 
 
 # --- Gmail Archive, Mark read, Move back ------------------------------------------------------------------------
 
-def test_a_confirmed_archive_records_its_intent_then_a_verified_result(wq):
-    gmail(wq, thread([], ["STARRED"]))
+def test_a_confirmed_archive_records_its_intent_then_a_verified_result(wq, mail):
+    made = convo(mail, ["INBOX"], ["INBOX", "STARRED"])
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 200
     [e] = recorded(wq)
     assert (e["class"], e["target"], e["outcome"], e["verified"], e["error"]) == (
-        "gmail.archive", {"account": ACCT, "thread": "t1"}, "done", True, "")
+        "gmail.archive", {"account": ACCT, "thread": made[0].tid}, "done", True, "")
     assert (e["authorized_by"]["kind"], e["authorized_by"]["ref"], e["component"], e["trace"]) == ("tap", "/api/gmail", "work-queue", "")
     rows = [json.loads(line)["kind"] for line in ledger_path(wq).read_text().splitlines()]
     assert rows == ["intent", "result"]
 
 
-def test_the_intent_is_on_disk_before_gog_changes_anything(wq, monkeypatch):
-    gmail(wq, thread([]))
+def test_the_intent_is_on_disk_before_gmail_changes_anything(wq, mail):
+    convo(mail, ["INBOX", "UNREAD"])
     seen = []
-    real = server.gog
-
-    def watching(*args):
-        if "modify" in args:
-            seen.append([e["outcome"] for e in effects.history()])
-        return real(*args)
-    monkeypatch.setattr(server, "gog", watching)
+    mail.before["STORE"] = lambda: seen.append([e["outcome"] for e in effects.history()])
     server.gmail_action({"key": KEY, "action": "read"})
     assert seen == [[None]] and recorded(wq)[0]["class"] == "gmail.mark_read"
 
 
-@pytest.mark.parametrize("modify, read_back, outcome, verified, error", [
-    ({"exit": 1, "stderr": "quota exceeded for ana@example.com"}, thread([]), "failed", None, "tool failed"),
-    ({}, "not json", "done", None, ""),
-    ({}, thread(["INBOX"]), "done", False, ""),
+def refuse_store(mail):
+    mail.refuse["STORE"] = "quota exceeded for ana@example.com"
+
+
+def fail_read_back(mail):
+    mail.before["STORE"] = lambda: mail.refuse.update(FETCH="busy for ana@example.com")
+
+
+def stick(mail):
+    for m in mail.messages:
+        m.stuck = True
+
+
+@pytest.mark.parametrize("setup, outcome, verified, error", [
+    (refuse_store, "failed", None, "tool failed"),
+    (fail_read_back, "done", None, ""),
+    (stick, "done", False, ""),
+    (lambda mail: mail.hangup.add("STORE"), "unknown", None, "network"),
 ])
-def test_a_failed_or_unconfirmed_gmail_action_still_gets_its_result(wq, modify, read_back, outcome, verified, error):
-    gmail(wq, read_back, modify=modify)
+def test_a_failed_or_unconfirmed_gmail_action_still_gets_its_result(wq, mail, setup, outcome, verified, error):
+    convo(mail, ["INBOX"])
+    setup(mail)
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 502
     [e] = recorded(wq)
     assert (e["outcome"], e["verified"], e["error"]) == (outcome, verified, error)
     assert "ana@example.com" not in ledger_path(wq).read_text()
 
 
-def test_moving_back_to_the_inbox_is_linked_to_the_archive_it_reverses(wq):
-    gmail(wq, thread([]))
-    server.gmail_action({"key": KEY, "action": "archive"})
-    gmail(wq, thread(["INBOX"]))
-    assert server.gmail_action({"key": KEY, "action": "unarchive"})[0] == 200
-    gmail(wq, thread([]))
-    assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 200
-    gmail(wq, thread(["INBOX"]))
-    assert server.gmail_action({"key": KEY, "action": "unarchive"})[0] == 200
+def test_moving_back_to_the_inbox_is_linked_to_the_archive_it_reverses(wq, mail):
+    convo(mail, ["INBOX"])
+    for action in ("archive", "unarchive", "archive", "unarchive"):
+        assert server.gmail_action({"key": KEY, "action": action})[0] == 200
     first, back, again, back2 = recorded(wq)
     assert (first["undoes"], back["undoes"], again["undoes"], back2["undoes"]) == ("", first["id"], "", again["id"])
 
 
-def test_moving_back_with_no_archive_in_the_ledger_still_runs_unlinked(wq):
-    gmail(wq, thread(["INBOX"]))
+def test_moving_back_with_no_archive_in_the_ledger_still_runs_unlinked(wq, mail):
+    convo(mail, [])
     assert server.gmail_action({"key": KEY, "action": "unarchive"})[0] == 200
     assert recorded(wq)[0]["undoes"] == ""
 
 
-def test_a_second_click_while_the_first_is_still_working_makes_no_second_call(wq, monkeypatch):
-    gmail(wq, thread([]))
-    started, release, modifies = threading.Event(), threading.Event(), []
-    real = server.gog
+def test_a_second_click_while_the_first_is_still_working_makes_no_second_call(wq, mail):
+    convo(mail, ["INBOX"])
+    started, release = threading.Event(), threading.Event()
 
-    def slow(*args):
-        if "modify" in args:
-            modifies.append(args)
-            started.set()
-            release.wait(20)
-        return real(*args)
-    monkeypatch.setattr(server, "gog", slow)
+    def slow():
+        started.set()
+        release.wait(20)
+    mail.before["STORE"] = slow
     first = []
     worker = threading.Thread(target=lambda: first.append(server.gmail_action({"key": KEY, "action": "archive"})))
     worker.start()
@@ -132,12 +133,12 @@ def test_a_second_click_while_the_first_is_still_working_makes_no_second_call(wq
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (409, {"error": server.IN_PROGRESS})
     release.set()
     worker.join(20)
-    assert first[0][0] == 200 and len(modifies) == 1
+    assert first[0][0] == 200 and len(mail.commands("STORE")) == 1
 
 
-def test_an_unfinished_intent_older_than_ten_minutes_no_longer_blocks_a_click(wq, fixed_clock):
-    gmail(wq, thread([]))
-    effects.begin("gmail.archive", {"account": ACCT, "thread": "t1"}, {"kind": "tap", "ref": "/api/gmail", "at": AT})
+def test_an_unfinished_intent_older_than_ten_minutes_no_longer_blocks_a_click(wq, mail, fixed_clock):
+    made = convo(mail, ["INBOX"])
+    effects.begin("gmail.archive", {"account": ACCT, "thread": made[0].tid}, {"kind": "tap", "ref": "/api/gmail", "at": AT})
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 409
     fixed_clock.t += 601
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 200
@@ -157,45 +158,46 @@ HOWS = ["folder is a file", "append fails", "flush fails"]
 
 
 @pytest.mark.parametrize("how", HOWS)
-def test_a_gmail_action_that_cant_be_recorded_does_not_run_and_changes_no_file(wq, monkeypatch, how):
-    gmail(wq, thread([]))
+def test_a_gmail_action_that_cant_be_recorded_does_not_run_and_changes_no_file(wq, mail, monkeypatch, how):
+    convo(mail, ["INBOX"])
     config.write_json(wq.data / "mail-actions.json", {KEY: {"read": "t"}})
     config.write_json(wq.data / "marks.json", {"https://keep/me": {"state": "done", "until": 0}})
     before = {p.name: p.read_bytes() for p in wq.data.iterdir()}
     break_the_ledger(wq, monkeypatch, how)
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (503, {"error": server.UNRECORDED})
     assert "couldn't record" in server.UNRECORDED and "didn't run it" in server.UNRECORDED
-    assert gog_calls(wq) == []
+    assert mail.log == []
     assert {p.name: p.read_bytes() for p in wq.data.iterdir()} == before
 
 
-def test_a_target_the_record_cant_describe_is_a_fault_in_assistant_and_does_not_run(wq, capsys):
+def test_a_target_the_record_cant_describe_is_a_fault_in_assistant_and_does_not_run(wq, mail, capsys):
     wq.sources({"gmail": {"accounts": ["not an address"]}})
-    config.write_json(refresh.emails_path(), {KEY: {"account": "not an address", "tid": "t1"}})
-    fake_tool(wq.bin, "gog", [("thread", {})])
+    config.write_json(refresh.emails_path(), {KEY: {"account": "not an address", "tid": "a1"}})
     assert server.gmail_action({"key": KEY, "action": "archive"}) == (500, {"error": server.FAULT})
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "gmail.archive" in err and "not an address" not in err
-    assert gog_calls(wq) == []
+    assert mail.log == []
 
 
 # --- Trash and back ---------------------------------------------------------------------------------------------
 
-def test_a_trash_records_one_effect_per_conversation_authorized_by_its_decision(wq):
-    gog_trash(wq, labels=("TRASH",))
-    out = server.apply_gmail(gmail_job("g1", ["m2", "m1"]) + gmail_job("g2", ["m3"]))
+def test_a_trash_records_one_effect_per_conversation_authorized_by_its_decision(wq, mail):
+    one, two, three = mids(mail, 3)
+    out = server.apply_gmail(gmail_job("g1", [two, one]) + gmail_job("g2", [three]))
     assert [out[k]["status"] for k in ("g1", "g2")] == ["done", "done"]
+    assert all(m.folder == TRASH for m in mail.messages)
+    assert len(mail.commands("MOVE")) == 2, "one move per conversation"
     first, second = recorded(wq)
     assert first["class"] == "gmail.trash" and first["outcome"] == "done" and first["verified"] is True
-    assert first["target"] == {"account": ACCT, "msgs": ["m1", "m2"], "row": pointers.row_pointer("g1")}
+    assert first["target"] == {"account": ACCT, "msgs": sorted([one, two]), "row": pointers.row_pointer("g1")}
     assert first["authorized_by"] == {"kind": "decision", "ref": pointers.row_pointer("g1"), "at": "2026-11-02T10:00:00Z"}
     assert second["target"]["row"] == pointers.row_pointer("g2")
 
 
-def test_a_trash_that_gmail_refuses_or_cant_confirm_is_recorded_as_such(wq):
-    fake_tool(wq.bin, "gog", [("gmail trash bad", {"exit": 1, "stderr": "quota exceeded"}), ("gmail trash", {"ok": True}),
-                              ("gmail get", {"message": {"labelIds": ["INBOX"]}})])
-    out = server.apply_gmail(gmail_job("g1", ["bad"]) + gmail_job("g2", ["m2"]))
+def test_a_trash_that_gmail_refuses_or_cant_confirm_is_recorded_as_such(wq, mail):
+    bad, stuck = mail.add(), mail.add()
+    bad.refuse, stuck.stuck = "quota exceeded", True
+    out = server.apply_gmail(gmail_job("g1", [bad.mid]) + gmail_job("g2", [stuck.mid]))
     assert out["g1"]["status"] == "error" and out["g2"] == {"status": "done", "verified": False, "at": out["g2"]["at"]}
     failed, unverified = recorded(wq)
     assert (failed["outcome"], failed["error"]) == ("failed", "tool failed")
@@ -203,43 +205,61 @@ def test_a_trash_that_gmail_refuses_or_cant_confirm_is_recorded_as_such(wq):
     assert "quota" not in ledger_path(wq).read_text()
 
 
-def test_putting_a_trashed_conversation_back_is_linked_to_the_trash_it_reverses(wq):
-    gog_trash(wq)
-    server.apply_gmail(gmail_job())
-    gog_trash(wq, labels=("INBOX",))
-    out = server.apply_gmail(gmail_job(undo=True, at=LATER))
-    assert out["g1"]["status"] == "undone"
+def test_putting_a_trashed_conversation_back_is_linked_to_the_trash_it_reverses(wq, mail):
+    ids = mids(mail)
+    server.apply_gmail(gmail_job(ids=ids))
+    out = server.apply_gmail(gmail_job(ids=ids, undo=True, at=LATER))
+    assert out["g1"]["status"] == "undone" and "\\Inbox" in mail.messages[0].labels
     trash, untrash = recorded(wq)
     assert (untrash["class"], untrash["undoes"], untrash["verified"]) == ("gmail.untrash", trash["id"], True)
 
 
-def test_putting_back_a_conversation_the_ledger_never_trashed_still_runs_unlinked(wq):
-    gog_trash(wq, labels=("INBOX",))
-    assert server.apply_gmail(gmail_job(undo=True))["g1"]["status"] == "undone"
+def test_mail_already_in_trash_is_verified_without_moving_it_again(wq, mail):
+    ids = mids(mail, trash=True)
+    out = server.apply_gmail(gmail_job(ids=ids))
+    assert (out["g1"]["status"], out["g1"]["verified"]) == ("done", True) and mail.commands("MOVE") == []
+
+
+def test_a_restore_that_leaves_the_mail_outside_the_inbox_is_not_verified(wq, mail):
+    mail.restore_to_inbox = False
+    out = server.apply_gmail(gmail_job(ids=mids(mail, trash=True), undo=True))
+    assert (out["g1"]["status"], out["g1"]["verified"]) == ("undone", False)
+    assert mail.messages[0].folder != TRASH and "\\Inbox" not in mail.messages[0].labels
+
+
+def test_putting_back_a_conversation_the_ledger_never_trashed_still_runs_unlinked(wq, mail):
+    assert server.apply_gmail(gmail_job(ids=mids(mail, trash=True), undo=True))["g1"]["status"] == "undone"
     assert recorded(wq)[0]["undoes"] == ""
 
 
 @pytest.mark.parametrize("how", HOWS)
-def test_a_trash_that_cant_be_recorded_makes_no_gog_call(wq, monkeypatch, how):
-    gog_trash(wq)
+def test_a_trash_that_cant_be_recorded_never_reaches_gmail(wq, mail, monkeypatch, how):
+    ids = mids(mail)
     break_the_ledger(wq, monkeypatch, how)
-    out = server.apply_gmail(gmail_job())
+    out = server.apply_gmail(gmail_job(ids=ids))
     assert out["g1"] == {"status": "error", "error": server.UNRECORDED, "at": out["g1"]["at"]}
-    assert gog_calls(wq) == []
+    assert mail.log == []
 
 
-def test_a_trash_with_no_decision_time_does_not_run(wq):
-    gog_trash(wq)
-    out = server.apply_gmail(gmail_job(at=None))
-    assert out["g1"]["error"] == server.UNAPPROVED and gog_calls(wq) == [] and recorded(wq) == []
+def test_a_trash_with_no_decision_time_does_not_run(wq, mail):
+    out = server.apply_gmail(gmail_job(ids=mids(mail), at=None))
+    assert out["g1"]["error"] == server.UNAPPROVED and mail.log == [] and recorded(wq) == []
 
 
-def test_a_conversation_already_being_trashed_is_not_trashed_twice(wq):
-    gog_trash(wq)
-    effects.begin("gmail.trash", {"account": ACCT, "msgs": ["m1"], "row": pointers.row_pointer("g1")},
+def test_a_conversation_already_being_trashed_is_not_trashed_twice(wq, mail):
+    ids = mids(mail)
+    effects.begin("gmail.trash", {"account": ACCT, "msgs": ids, "row": pointers.row_pointer("g1")},
                   {"kind": "decision", "ref": pointers.row_pointer("g1"), "at": AT})
-    out = server.apply_gmail(gmail_job())
-    assert out["g1"]["error"] == server.IN_PROGRESS and gog_calls(wq) == []
+    out = server.apply_gmail(gmail_job(ids=ids))
+    assert out["g1"]["error"] == server.IN_PROGRESS and mail.log == []
+
+
+def test_a_trash_whose_connection_breaks_is_recorded_unknown(wq, mail):
+    ids = mids(mail)
+    mail.hangup.add("MOVE")
+    out = server.apply_gmail(gmail_job(ids=ids))
+    assert out["g1"]["status"] == "error" and "Gmail stopped answering while moving mail" in out["g1"]["error"]
+    assert (recorded(wq)[0]["outcome"], recorded(wq)[0]["error"]) == ("unknown", "network")
 
 
 # --- Unsubscribe ------------------------------------------------------------------------------------------------
@@ -399,11 +419,10 @@ def test_an_unsubscribe_that_cant_be_recorded_sends_nothing(wq, unsub_site, open
 
 # --- apply carries the decision's time to the effect ------------------------------------------------------------
 
-def test_apply_records_each_effect_at_the_time_the_person_decided(wq, unsub_site, open_net):
+def test_apply_records_each_effect_at_the_time_the_person_decided(wq, mail, unsub_site, open_net):
     base, hits = unsub_site
-    gog_trash(wq)
     config.write_json(refresh.candidates_path(), {
-        "g1": {"kind": "gmail", "account": ACCT, "msg_ids": ["m1"]}, "u1": {"kind": "unsub", "url": base + "/ok"}})
+        "g1": {"kind": "gmail", "account": ACCT, "msg_ids": mids(mail)}, "u1": {"kind": "unsub", "url": base + "/ok"}})
     config.write_json(wq.data / "decisions.json", {"g1": {"decision": "approve", "at": AT},
                                                    "u1": {"decision": "approve", "at": LATER}})
     server.run_apply()
@@ -421,14 +440,13 @@ def test_apply_reports_an_approval_it_cant_date_as_an_error_and_sends_nothing(wq
 
 # --- no content, no secret --------------------------------------------------------------------------------------
 
-def test_no_wired_path_writes_a_subject_a_sender_a_link_or_a_token(wq, unsub_site, open_net, monkeypatch):
+def test_no_wired_path_writes_a_subject_a_sender_a_link_or_a_token(wq, mail, unsub_site, open_net, monkeypatch):
     base, _ = unsub_site
-    config.write_json(refresh.emails_path(), {KEY: {"account": ACCT, "tid": "t1", "subject": SUBJECT, "from": SENDER}})
-    gmail(wq, thread([]))
-    config.write_json(refresh.emails_path(), {KEY: {"account": ACCT, "tid": "t1", "subject": SUBJECT, "from": SENDER}})
+    made = convo(mail, ["INBOX"])
+    config.write_json(refresh.emails_path(), {KEY: {"account": ACCT, "tid": made[0].tid, "subject": SUBJECT,
+                                                    "from": SENDER}})
     server.gmail_action({"key": KEY, "action": "archive"})
-    gog_trash(wq)
-    server.apply_gmail(gmail_job())
+    server.apply_gmail(gmail_job(ids=mids(mail)))
     server.apply_unsub([("u1", {"kind": "unsub", "url": f"{base}/ok?token={TOKEN}&who=ana.lee", "decided_at": AT,
                                 "title": SUBJECT, "from": SENDER}, False)])
     text = ledger_path(wq).read_text()
@@ -437,9 +455,9 @@ def test_no_wired_path_writes_a_subject_a_sender_a_link_or_a_token(wq, unsub_sit
     assert len(recorded(wq)) == 3
 
 
-def test_the_actions_ledger_is_never_written(wq, unsub_site, open_net):
+def test_the_actions_ledger_is_never_written(wq, mail, unsub_site, open_net):
     base, _ = unsub_site
-    gmail(wq, thread([]))
+    convo(mail, ["INBOX"])
     server.gmail_action({"key": KEY, "action": "archive"})
     server.apply_unsub(unsub_job(base + "/ok"))
     assert not (wq.home / ".assistant/actions-ledger.jsonl").exists()
@@ -496,32 +514,28 @@ def test_example_com_with_and_without_a_dot_is_one_sender(wq, sent):
     assert again["u1"]["status"] == "done" and len(sent.urls) == 1
 
 
-def test_a_conversation_of_hundreds_of_messages_is_trashed_and_recorded_as_a_count(wq, monkeypatch):
-    ids = [f"m{n}" for n in range(300)]
-    seen = []
-
-    def gog(*args):
-        seen.append(args)
-        return {"ok": True} if args[1] == "trash" else {"message": {"labelIds": ["TRASH"]}}
-    monkeypatch.setattr(server, "gog", gog)
-    assert server.apply_gmail(gmail_job(ids=ids))["g1"]["verified"] is True and len(seen) == 600
+def test_a_conversation_of_hundreds_of_messages_is_trashed_and_recorded_as_a_count(wq, mail):
+    ids = mids(mail, 300)
+    assert server.apply_gmail(gmail_job(ids=ids))["g1"]["verified"] is True
+    assert all(m.folder == TRASH for m in mail.messages) and len(mail.commands("MOVE")) == 1
+    assert max(c.count("X-GM-MSGID") for c in mail.commands("SEARCH")) == gmail_imap.ANY
     [e] = recorded(wq)
     assert e["target"]["msg_count"] == "300" and e["outcome"] == "done"
-    assert "m17" not in ledger_path(wq).read_text()
+    assert ids[17] not in ledger_path(wq).read_text()
 
 
-def test_a_conversation_with_no_messages_is_left_as_it_was_and_records_nothing(wq, monkeypatch):
-    monkeypatch.setattr(server, "gog", lambda *a: pytest.fail("nothing to change"))
+def test_a_conversation_with_no_messages_is_left_as_it_was_and_records_nothing(wq, mail):
     out = server.apply_gmail(gmail_job(ids=[]) + gmail_job("g2", ids=[], undo=True))
     assert (out["g1"]["status"], out["g1"]["verified"], out["g2"]["status"]) == ("done", True, "undone")
-    assert recorded(wq) == [] and not ledger_path(wq).exists()
+    assert recorded(wq) == [] and not ledger_path(wq).exists() and mail.log == []
 
 
-def test_a_gmail_address_with_an_apostrophe_is_archived(wq):
+def test_a_gmail_address_with_an_apostrophe_is_archived(wq, mail):
     account = "o'brien@example.com"
-    gmail(wq, thread([]))
+    mail.account = account
+    fake_security(wq.bin, {(keychain.GMAIL, account): mail.password})
+    convo(mail, ["INBOX"], account=account)
     wq.sources({"gmail": {"accounts": [account]}})
-    config.write_json(refresh.emails_path(), {KEY: {"account": account, "tid": "t1"}})
     assert server.gmail_action({"key": KEY, "action": "archive"})[0] == 200
     assert recorded(wq)[0]["target"]["account"] == account
 
@@ -540,21 +554,23 @@ def test_an_error_nobody_expected_after_the_request_went_out_is_recorded_unknown
     assert sent.urls == []
 
 
-def test_a_gmail_action_or_trash_that_dies_unexpectedly_is_recorded_unknown_and_the_error_goes_on_up(wq, monkeypatch):
-    gmail(wq, thread([]))
+def test_a_gmail_action_or_trash_that_dies_unexpectedly_is_recorded_unknown_and_the_error_goes_on_up(wq, mail,
+                                                                                                      monkeypatch):
+    convo(mail, ["INBOX"])
 
     def boom(*args):
-        raise RuntimeError("gog crashed")
-    monkeypatch.setattr(server, "gog", boom)
+        raise RuntimeError("IMAP crashed")
+    monkeypatch.setattr(gmail_imap.Gmail, "store", boom)
+    monkeypatch.setattr(gmail_imap.Gmail, "move", boom)
     with pytest.raises(RuntimeError):
         server.gmail_action({"key": KEY, "action": "archive"})
     with pytest.raises(RuntimeError):
-        server.apply_gmail(gmail_job())
+        server.apply_gmail(gmail_job(ids=mids(mail)))
     assert [(e["outcome"], e["error"]) for e in recorded(wq)] == [("unknown", "other")] * 2 and effects.unfinished(0) == []
 
 
-def test_a_read_back_that_dies_after_gmail_archived_is_unknown_not_failed(wq, monkeypatch):
-    gmail(wq, thread([]))
+def test_a_read_back_that_dies_after_gmail_archived_is_unknown_not_failed(wq, mail, monkeypatch):
+    made = convo(mail, ["INBOX"])
 
     def boom(*args):
         raise RuntimeError("read-back crashed")
@@ -562,14 +578,16 @@ def test_a_read_back_that_dies_after_gmail_archived_is_unknown_not_failed(wq, mo
     with pytest.raises(RuntimeError):
         server.gmail_action({"key": KEY, "action": "archive"})
     assert recorded(wq)[0]["outcome"] == "unknown"
-    assert effects.latest_undoable("gmail.unarchive", {"account": ACCT, "thread": "t1"}) == ""  # nothing to link an undo to
+    # nothing to link an undo to
+    assert effects.latest_undoable("gmail.unarchive", {"account": ACCT, "thread": made[0].tid}) == ""
 
 
 # --- an undo the record refuses leaves the row as it was ----------------------------------------------------
 
-def test_an_undo_the_record_refuses_keeps_the_row_done_with_the_reason_and_the_next_apply_tries_again(wq, monkeypatch):
-    gog_trash(wq, labels=("INBOX",))
-    config.write_json(refresh.candidates_path(), {"g1": {"kind": "gmail", "account": ACCT, "msg_ids": ["m1"]}})
+def test_an_undo_the_record_refuses_keeps_the_row_done_with_the_reason_and_the_next_apply_tries_again(wq, mail,
+                                                                                                     monkeypatch):
+    config.write_json(refresh.candidates_path(), {"g1": {"kind": "gmail", "account": ACCT,
+                                                         "msg_ids": mids(mail, trash=True)}})
     config.write_json(wq.data / "decisions.json", {"g1": {"decision": "undo", "at": AT}})
     before = {"status": "done", "verified": True, "at": "2026-11-02T09:00:00+00:00"}
     config.write_json(wq.data / "applied.json", {"g1": before})
@@ -578,16 +596,15 @@ def test_an_undo_the_record_refuses_keeps_the_row_done_with_the_reason_and_the_n
     assert json.loads((wq.data / "applied.json").read_text())["g1"] == {**before, "error": server.UNRECORDED}
     status = json.loads((wq.data / "apply-status.json").read_text())
     assert (status["running"], status["error"], status["ok"], status["verified"]) == (False, server.UNRECORDED, 0, 0)
-    assert gog_calls(wq) == []
+    assert mail.log == []
     (wq.home / ".assistant/effects").unlink()  # the disk is fine again
     server.run_apply()
     assert json.loads((wq.data / "applied.json").read_text())["g1"]["status"] == "undone"
     assert "error" not in json.loads((wq.data / "apply-status.json").read_text())
 
 
-def test_a_trash_the_record_refuses_is_an_error_the_next_apply_tries_again(wq, monkeypatch):
-    gog_trash(wq)
-    config.write_json(refresh.candidates_path(), {"g1": {"kind": "gmail", "account": ACCT, "msg_ids": ["m1"]}})
+def test_a_trash_the_record_refuses_is_an_error_the_next_apply_tries_again(wq, mail, monkeypatch):
+    config.write_json(refresh.candidates_path(), {"g1": {"kind": "gmail", "account": ACCT, "msg_ids": mids(mail)}})
     config.write_json(wq.data / "decisions.json", {"g1": {"decision": "approve", "at": AT}})
     break_the_ledger(wq, monkeypatch, "folder is a file")
     server.run_apply()
@@ -597,24 +614,24 @@ def test_a_trash_the_record_refuses_is_an_error_the_next_apply_tries_again(wq, m
     assert json.loads((wq.data / "applied.json").read_text())["g1"]["status"] == "done"
 
 
-def held_setup(wq, keys):
-    """Rows that are in Trash with an undo approved, each with its own message."""
-    config.write_json(refresh.candidates_path(), {k: {"kind": "gmail", "account": ACCT, "msg_ids": [f"m{n}"]}
-                                                  for n, k in enumerate(keys, 1)})
+def held_setup(wq, mail, keys) -> list:
+    """Rows that are in Trash with an undo approved, each with its own message. Returns the messages."""
+    made = [mail.add(trash=True, inbox=False) for _ in keys]
+    config.write_json(refresh.candidates_path(), {k: {"kind": "gmail", "account": ACCT, "msg_ids": [m.mid]}
+                                                  for m, k in zip(made, keys)})
     config.write_json(wq.data / "decisions.json", {k: {"decision": "undo", "at": AT} for k in keys})
     config.write_json(wq.data / "applied.json", {k: {"status": "done", "verified": True, "at": "before"} for k in keys})
+    return made
 
 
 def status_of(wq) -> dict:
     return json.loads((wq.data / "apply-status.json").read_text())
 
 
-def test_each_row_an_undo_didnt_happen_for_keeps_its_own_reason_and_the_bar_gives_each_reason_once(wq):
-    held_setup(wq, ["g1", "g2", "g3"])
-    fake_tool(wq.bin, "gog", [("messages modify m2", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify m3", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify", {"ok": True}), ("gmail get", {"message": {"labelIds": ["INBOX"]}})])
-    effects.begin("gmail.untrash", {"account": ACCT, "msgs": ["m1"], "row": pointers.row_pointer("g1")},
+def test_each_row_an_undo_didnt_happen_for_keeps_its_own_reason_and_the_bar_gives_each_reason_once(wq, mail):
+    one, two, three = held_setup(wq, mail, ["g1", "g2", "g3"])
+    two.refuse = three.refuse = "quota exceeded"
+    effects.begin("gmail.untrash", {"account": ACCT, "msgs": [one.mid], "row": pointers.row_pointer("g1")},
                   {"kind": "decision", "ref": pointers.row_pointer("g1"), "at": AT})  # g1 is already being put back
     server.run_apply()
     applied_now = json.loads((wq.data / "applied.json").read_text())
@@ -626,14 +643,14 @@ def test_each_row_an_undo_didnt_happen_for_keeps_its_own_reason_and_the_bar_give
     assert (status["gmail"], status["ok"], status["verified"]) == (3, 0, 0)
 
 
-def test_an_undo_gmail_itself_refuses_keeps_the_row_in_trash_and_the_next_apply_puts_it_back(wq):
-    held_setup(wq, ["g1"])
-    fake_tool(wq.bin, "gog", [("messages modify", {"exit": 1, "stderr": "quota exceeded"})])
+def test_an_undo_gmail_itself_refuses_keeps_the_row_in_trash_and_the_next_apply_puts_it_back(wq, mail):
+    [held] = held_setup(wq, mail, ["g1"])
+    held.refuse = "quota exceeded"
     server.run_apply()
     row = json.loads((wq.data / "applied.json").read_text())["g1"]
     assert row["status"] == "done" and row["verified"] is True and "quota exceeded" in row["error"]
-    assert status_of(wq)["error"] == row["error"]
-    fake_tool(wq.bin, "gog", [("messages modify", {"ok": True}), ("gmail get", {"message": {"labelIds": ["INBOX"]}})])
+    assert status_of(wq)["error"] == row["error"] and held.folder == TRASH
+    held.refuse = ""
     server.run_apply()
     row = json.loads((wq.data / "applied.json").read_text())["g1"]
     assert (row["status"], row["verified"], "error" in row) == ("undone", True, False)
