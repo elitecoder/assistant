@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from fake_gmail import mail  # noqa: F401
-from work_queue import config, keychain, page, refresh
+from work_queue import config, keychain, page, refresh, triage
 from work_queue.inputs import gmail, outlook
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
 from test_work_queue_google import calendar, event, ics, pacific  # noqa: F401
@@ -176,6 +176,14 @@ def test_an_unlinked_account_hides_no_other_accounts_mail_or_events(wq, mail, ca
     assert status["Gmail"] == {"name": "Gmail", "state": "error",
                                "detail": f"{unlinked('gmail', OTHER)}; {unlinked('gmail', THIRD)}"}
     assert "<h3>Gmail: " not in refresh.site_path().read_text()
+
+
+def test_triage_counts_gmail_as_read_only_when_every_account_was_read(wq, mail):
+    gmail_mail(mail)
+    assert triage.read_sources(refresh.read_sources(config.load(), None, NOW)) == {"Gmail"}
+    wq.sources({"gmail": {"accounts": [ACCT, OTHER]}})
+    snap = refresh.read_sources(config.load(), None, NOW)
+    assert set(snap["gmail"]) == {ACCT} and triage.read_sources(snap) == set()
 
 
 def test_a_bug_in_one_accounts_reader_isnt_reported_as_that_account_failing(wq, mail, monkeypatch):

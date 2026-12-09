@@ -51,6 +51,13 @@ CHECKS = (
         UNLINKED,
     ),
     (
+        "triage finds a partly read source by the name refresh gives it",
+        RF,
+        'LABELS = {"slack": "Slack", "github": "GitHub", "gmail": "Gmail", "calendar": "Calendar", "outlook": "Outlook"}',
+        'LABELS = {"slack": "Slack", "github": "GitHub", "gmail": "Gmail mail", "calendar": "Calendar", "outlook": "Outlook"}',
+        R + "test_triage_counts_gmail_as_read_only_when_every_account_was_read",
+    ),
+    (
         "a bug in one account's reader isn't reported as that account failing",
         RF,
         "            except FAILURES as exc:\n                problems.append(str(exc) or type(exc).__name__)\n",
