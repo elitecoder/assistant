@@ -154,7 +154,8 @@ with the account as its name. The Work queue reads it with the `security`
 tool inside its own process, never on a command line `ps` could show, and
 never writes it to `sources.json`, a log, or the page. An account in
 `sources.json` with no Keychain item shows on the page and in `status` with the
-exact `link` command that adds it.
+exact `link` command that adds it. The other accounts still show their mail and
+events.
 
 For GitHub, `--repo` takes a repository in `OWNER/NAME` form, and you can
 repeat it. With it, the page lists only the pull requests in those

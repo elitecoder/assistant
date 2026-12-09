@@ -17,8 +17,46 @@ IN = "tests/test_work_queue_inputs.py::"
 SE = "tests/test_work_queue_setup.py::"
 A = "tests/test_work_queue_actions.py::"
 EF = "tests/test_work_queue_effects.py::"
+R = "tests/test_work_queue_refresh.py::"
+RF = "work_queue/refresh.py"
+UNLINKED = R + "test_an_unlinked_account_hides_no_other_accounts_mail_or_events"
 
 CHECKS = (
+    (
+        "an unlinked Gmail account hides no other account's mail",
+        RF,
+        '        "gmail": each_account(gmail.rows, dict),\n',
+        '        "gmail": lambda e: {a: gmail.rows(a) for a in e["accounts"]},\n',
+        UNLINKED,
+    ),
+    (
+        "an unlinked calendar hides no other account's events",
+        RF,
+        '        "calendar": each_account(gcal.rows, lambda found: [r for rows in found.values() for r in rows]),\n',
+        '        "calendar": lambda e: [r for a in e["accounts"] for r in gcal.rows(a)],\n',
+        UNLINKED,
+    ),
+    (
+        "the page keeps the rows of the accounts that were read",
+        RF,
+        '        return exc.found\n',
+        '        return None\n',
+        UNLINKED,
+    ),
+    (
+        "an unlinked account still shows as a problem when the others were read",
+        RF,
+        '            raise PartlyRead(combine(found), problems)\n',
+        '            return combine(found)\n',
+        UNLINKED,
+    ),
+    (
+        "when no account can be read, the status names every account's reason",
+        RF,
+        '            raise tools.SourceError("; ".join(problems))\n',
+        '            raise tools.SourceError(problems[0])\n',
+        UNLINKED,
+    ),
     (
         "Gmail is reached over TLS at imap.gmail.com",
         IMAP,

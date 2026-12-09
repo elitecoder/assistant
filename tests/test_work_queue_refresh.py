@@ -146,6 +146,38 @@ def test_a_failed_outlook_calendar_shows_its_own_error_and_calendar_false_turns_
     assert 'id="calendar"' not in refresh.site_path().read_text()
 
 
+OTHER, THIRD = "other@example.com", "third@example.com"
+
+
+def unlinked(source: str, account: str) -> str:
+    what = {"gmail": "Gmail app password", "calendar": "secret iCal address"}[source]
+    return f"{account} has no {what} in your Keychain. Run bin/work-queue-setup.py link {source} --account {account}"
+
+
+def test_an_unlinked_account_hides_no_other_accounts_mail_or_events(wq, mail, calendar):
+    gmail_mail(mail)
+    standup(calendar)
+    wq.sources({"gmail": {"accounts": [OTHER, ACCT]}, "calendar": {"accounts": [ACCT, OTHER]}})
+    status = {s["name"]: s for s in refresh.run(now=NOW)}
+    assert status["Gmail"] == {"name": "Gmail", "state": "error",
+                               "detail": f"read 8 items, but {unlinked('gmail', OTHER)}"}
+    assert status["Calendar"] == {"name": "Calendar", "state": "error",
+                                  "detail": f"read 1 item, but {unlinked('calendar', OTHER)}"}
+    html = refresh.site_path().read_text()
+    assert f"<h3>Gmail: {ACCT} " in html and f"<h3>Gmail: {OTHER} " not in html
+    assert "Lunch?" in html and "All day · Standup" in html
+    assert 'class="src-error"><b>Gmail</b>' in html and 'class="src-error"><b>Calendar</b>' in html
+    assert {t["account"] for t in json.loads(refresh.emails_path().read_text()).values()} == {ACCT}
+    assert json.loads(refresh.status_path().read_text())["error"] == (
+        f"Gmail: read 8 items, but {unlinked('gmail', OTHER)}; Calendar: read 1 item, but {unlinked('calendar', OTHER)}")
+
+    wq.sources({"gmail": {"accounts": [OTHER, THIRD]}})
+    status = {s["name"]: s for s in refresh.run(now=NOW)}
+    assert status["Gmail"] == {"name": "Gmail", "state": "error",
+                               "detail": f"{unlinked('gmail', OTHER)}; {unlinked('gmail', THIRD)}"}
+    assert "<h3>Gmail: " not in refresh.site_path().read_text()
+
+
 def test_an_unreadable_settings_file_stops_the_refresh_and_says_why(wq, capsys):
     wq.sources({})
     (wq.home / ".assistant/work-queue/sources.json").write_text("[1]")

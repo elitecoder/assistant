@@ -426,6 +426,11 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   trailing period out, and only `http`, `https`, and `file` links are made.
 
 ### Fixed
+- Show each linked Gmail account and calendar on the Work queue page even when
+  another one can't be read. Before, one account with no Keychain item hid the
+  mail or events of every account. The source's status line now says how many
+  items it read and names each account that failed, with the `link` command
+  that fixes it.
 - Two Work queue browser tests no longer fail for reasons outside the page.
   The Why test failed every run from Dec 1, because it expected "Nov" on
   steps stamped with the real clock. It now expects today's actual date.
