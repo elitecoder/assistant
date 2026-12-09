@@ -429,8 +429,10 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 - Show each linked Gmail account and calendar on the Work queue page even when
   another one can't be read. Before, one account with no Keychain item hid the
   mail or events of every account. The source's status line now says how many
-  items it read and names each account that failed, with the `link` command
-  that fixes it.
+  items it read and why each other account failed; an account with no Keychain
+  item comes with the `link` command that adds it. Triage treats a source that
+  was read for only some accounts as not read: its cached verdicts stay, and
+  its rows don't count as gone in **Since last night**.
 - Two Work queue browser tests no longer fail for reasons outside the page.
   The Why test failed every run from Dec 1, because it expected "Nov" on
   steps stamped with the real clock. It now expects today's actual date.

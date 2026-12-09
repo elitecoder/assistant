@@ -9,7 +9,7 @@ import pytest
 
 from fake_gmail import mail  # noqa: F401
 from work_queue import config, keychain, page, refresh
-from work_queue.inputs import outlook
+from work_queue.inputs import gmail, outlook
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
 from test_work_queue_google import calendar, event, ics, pacific  # noqa: F401
 from test_work_queue_inputs import ACCT, ENTRY, ME, NOW, TODAY, fake_slack, gmail_mail, outlook_fakes  # noqa: F401
@@ -176,6 +176,15 @@ def test_an_unlinked_account_hides_no_other_accounts_mail_or_events(wq, mail, ca
     assert status["Gmail"] == {"name": "Gmail", "state": "error",
                                "detail": f"{unlinked('gmail', OTHER)}; {unlinked('gmail', THIRD)}"}
     assert "<h3>Gmail: " not in refresh.site_path().read_text()
+
+
+def test_a_bug_in_one_accounts_reader_isnt_reported_as_that_account_failing(wq, mail, monkeypatch):
+    gmail_mail(mail)
+    read = gmail.rows
+    monkeypatch.setattr(gmail, "rows", lambda account: read(account) if account == ACCT else {}["bug"])
+    wq.sources({"gmail": {"accounts": [ACCT, OTHER]}})
+    with pytest.raises(KeyError, match="bug"):
+        refresh.run(now=NOW)
 
 
 def test_an_unreadable_settings_file_stops_the_refresh_and_says_why(wq, capsys):

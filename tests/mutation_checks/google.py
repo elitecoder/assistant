@@ -51,6 +51,29 @@ CHECKS = (
         UNLINKED,
     ),
     (
+        "a bug in one account's reader isn't reported as that account failing",
+        RF,
+        "            except FAILURES as exc:\n                problems.append(str(exc) or type(exc).__name__)\n",
+        "            except Exception as exc:\n                problems.append(str(exc) or type(exc).__name__)\n",
+        R + "test_a_bug_in_one_accounts_reader_isnt_reported_as_that_account_failing",
+    ),
+    (
+        "triage keeps the verdicts of a source read for only some accounts",
+        "work_queue/triage.py",
+        "    return {src for src, key in SNAP_KEYS.items() if snap.get(key) is not None and src not in failed}\n",
+        "    return {src for src, key in SNAP_KEYS.items() if snap.get(key) is not None}\n",
+        "tests/test_work_queue_triage.py::"
+        "test_a_source_read_for_only_some_accounts_keeps_its_verdicts_and_no_row_counts_as_gone",
+    ),
+    (
+        "Since last night doesn't compare a source read for only some accounts",
+        "work_queue/triage.py",
+        "            for src, found in rows.items() if src in read}\n",
+        "            for src, found in rows.items() if found is not None}\n",
+        "tests/test_work_queue_triage.py::"
+        "test_a_source_read_for_only_some_accounts_keeps_its_verdicts_and_no_row_counts_as_gone",
+    ),
+    (
         "when no account can be read, the status names every account's reason",
         RF,
         '            raise tools.SourceError("; ".join(problems))\n',

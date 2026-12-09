@@ -206,8 +206,10 @@ def open_items(snap: dict) -> list[dict]:
 
 
 def read_sources(snap: dict) -> set[str]:
-    """The sources this refresh read. A row from a source that failed this time hasn't left."""
-    return {src for src, key in SNAP_KEYS.items() if snap.get(key) is not None}
+    """The sources this refresh read in full. A row from a source that failed this time, for every account or only
+    some, hasn't left. A status line names its source as SOURCES does."""
+    failed = {s["name"] for s in snap.get("status", []) if s["state"] == "error"}
+    return {src for src, key in SNAP_KEYS.items() if snap.get(key) is not None and src not in failed}
 
 
 def fenced(rubric: str, data) -> str:
@@ -295,16 +297,17 @@ def parse_summary(text: str, sources) -> dict[str, str] | None:
 
 
 def snapshot_rows(snap: dict) -> dict[str, dict]:
-    """Every row per source, by its key, with a hash of what it says, for the Since last night diff.
+    """Every row per source read in full, by its key, with a hash of what it says, for the Since last night diff.
 
     The hash leaves out the rules' own words, such as "Quiet for N days", and read or unread flags. A Slack
     save that can't be read keeps only its key, so its text never reaches the model."""
+    read = read_sources(snap)
     rows = {"Slack": snap.get("slack"), "GitHub": snap.get("github"), "Outlook": snap.get("outlook"),
             "Gmail": [m for rows in (snap.get("gmail") or {}).values() for m in rows] if snap.get("gmail") is not None else None}
     return {src: {r["key"]: ({"title": scrub((slack_title(r) if src == "Slack" else r["title"])[:TEXT_MAX]),
                               "hash": digest({k: r.get(k) for k in CONTENT[src]})}
                              if src != "Slack" or readable(r) else {"unreadable": True}) for r in found}
-            for src, found in rows.items() if found is not None}
+            for src, found in rows.items() if src in read}
 
 
 def snapshot_row(row) -> bool:
