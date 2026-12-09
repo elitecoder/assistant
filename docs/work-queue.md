@@ -154,7 +154,8 @@ with the account as its name. The Work queue reads it with the `security`
 tool inside its own process, never on a command line `ps` could show, and
 never writes it to `sources.json`, a log, or the page. An account in
 `sources.json` with no Keychain item shows on the page and in `status` with the
-exact `link` command that adds it.
+exact `link` command that adds it. The other accounts still show their mail and
+events.
 
 For GitHub, `--repo` takes a repository in `OWNER/NAME` form, and you can
 repeat it. With it, the page lists only the pull requests in those
@@ -519,8 +520,8 @@ makes no model call.
   your first day. A row counts as changed when what it says changes, not when
   a rule's wording such as "Quiet for 3 days" or a read flag changes. The new,
   gone, and changed counts per source come from the rows; the model writes one
-  sentence per source from the titles. A source that wasn't read in both
-  snapshots isn't compared, and a Slack save that can't be read in either
+  sentence per source from the titles. A source that wasn't read in full in
+  both snapshots isn't compared, and a Slack save that can't be read in either
   snapshot doesn't count as new or gone.
 
 A refresh triages up to 120 new or changed rows, 30 to a call. The rest wait
@@ -530,7 +531,7 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
 - A row whose content didn't change isn't sent again while the other rows from
   its call stay unchanged. When one of them changes or leaves the Open list,
   the rest of that call is asked again. A row from a source that failed this
-  refresh doesn't count as gone.
+  refresh, for every account or only some, doesn't count as gone.
 - A verdict stays cached for 14 days after its row was last seen.
 - A row the model didn't answer about is shown without a verdict and isn't
   sent again until the next day. The Open list says how many there are. Rows

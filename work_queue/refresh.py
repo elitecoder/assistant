@@ -51,12 +51,43 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+class PartlyRead(tools.SourceError):
+    """Some of a source's accounts were read and the rest failed: `found` holds the rows of the ones that were read."""
+
+    def __init__(self, found, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.found = found
+
+
+def each_account(read, combine):
+    """A reader that reads each account on its own, so one account that fails hides no other account's rows. It
+    raises PartlyRead when some accounts fail, and SourceError with every account's reason when all of them do."""
+    def go(entry: dict):
+        found, problems = {}, []
+        for account in entry["accounts"]:
+            try:
+                found[account] = read(account)
+            except FAILURES as exc:
+                problems.append(str(exc) or type(exc).__name__)
+        if problems and found:
+            raise PartlyRead(combine(found), problems)
+        if problems:
+            raise tools.SourceError("; ".join(problems))
+        return combine(found)
+    return go
+
+
+def items(found) -> str:
+    count = sum(map(len, found.values())) if isinstance(found, dict) else len(found)
+    return f"{count} item{'' if count == 1 else 's'}"
+
+
 def read_sources(doc: dict, transport, now: float, trace: str = "") -> dict:
     readers = {
         "slack": lambda e: slack.rows(e, Client(os.environ.get("SLACK_USER_TOKEN", ""), transport), now),
         "github": github.rows,
-        "gmail": lambda e: {a: gmail.rows(a) for a in e["accounts"]},
-        "calendar": lambda e: [r for a in e["accounts"] for r in gcal.rows(a)],
+        "gmail": each_account(gmail.rows, dict),
+        "calendar": each_account(gcal.rows, lambda found: [r for rows in found.values() for r in rows]),
         "outlook": outlook.rows,
     }
     readers = {name: records.fetching(name, read, trace) for name, read in readers.items()}
@@ -78,14 +109,17 @@ def read_sources(doc: dict, transport, now: float, trace: str = "") -> dict:
 
 
 def read_one(status: list[dict], label: str, read, entry: dict):
-    """One source's rows, with its status line added to status; None when it fails."""
+    """One source's rows, with its status line added to status: the rows that were read when only some accounts
+    failed, and None when the whole source failed."""
     try:
         found = read(entry)
+    except PartlyRead as exc:
+        status.append({"name": label, "state": "error", "detail": f"read {items(exc.found)}, but {exc}"})
+        return exc.found
     except FAILURES as exc:
         status.append({"name": label, "state": "error", "detail": str(exc) or type(exc).__name__})
         return None
-    count = sum(map(len, found.values())) if isinstance(found, dict) else len(found)
-    status.append({"name": label, "state": "ok", "detail": f"read {count} item{'' if count == 1 else 's'}"})
+    status.append({"name": label, "state": "ok", "detail": f"read {items(found)}"})
     return found
 
 

@@ -366,6 +366,18 @@ def test_a_source_that_fails_once_keeps_its_cached_verdicts(wq):
     assert model.of("rows") == [] and "https://outlook.office.com/m1" in tri["rows"]
 
 
+def test_a_source_read_for_only_some_accounts_keeps_its_verdicts_and_no_row_counts_as_gone(wq):
+    model = Model()
+    mine, yours = gmail_row(1, "Hi"), {**gmail_row(2, "Yo"), "account": "you@example.com"}
+    triaged(snap(pr(1), gmail={"me@example.com": [mine], "you@example.com": [yours]}), model)
+    model.prompts.clear()
+    partly = snap(pr(1), gmail={"me@example.com": [mine]},
+                  status=[{"name": "Gmail", "state": "error", "detail": "read 1 item, but you@example.com failed"}])
+    tri, _ = triaged(partly, model)
+    assert model.of("rows") == [] and {pr(1)["link"], mine["link"]} <= set(tri["rows"])
+    assert tri["changes"]["sources"] == []
+
+
 # ─── the prompt ──────────────────────────────────────────────────────────────
 
 def test_row_text_is_fenced_as_data_and_scrubbed_of_secrets(wq):
