@@ -1672,8 +1672,8 @@ CHECKS = (
     (
         'one item reads as one item',
         'work_queue/refresh.py',
-        'f"read {count} item{\'\' if count == 1 else \'s\'}"',
-        'f"read {count} items"',
+        'return f"{count} item{\'\' if count == 1 else \'s\'}"',
+        'return f"{count} items"',
         'tests/test_work_queue_refresh.py::test_one_item_reads_as_one_item',
     ),
     (
