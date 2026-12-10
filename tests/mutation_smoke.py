@@ -2253,8 +2253,8 @@ CHECKS = (
     (
         'the first page write applies the batch re-ask rule',
         'work_queue/triage.py',
-        '"rows": verdicts_by_link(items, intact(cache, batches, items, read_sources(snap)))}',
-        '"rows": verdicts_by_link(items, cache)}',
+        '"rows": verdicts_by_link(items, intact(cache, batches, items, read_sources(snap))),',
+        '"rows": verdicts_by_link(items, cache),',
         'tests/test_work_queue_triage.py::test_the_first_page_write_never_shows_a_verdict_from_a_call_whose_row_left',
     ),
     (
