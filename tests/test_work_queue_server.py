@@ -608,6 +608,22 @@ def test_a_slack_apply_failure_marks_every_save_failed(wq):
     assert json.loads((wq.data / "applied.json").read_text())["s1"]["error"] == "Slack apply failed"
 
 
+def test_an_approval_stands_only_for_the_proof_it_was_given_on(wq):
+    cand = {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001", "link": "https://x.slack.com/a", "proof": "p1"}
+    config.write_json(refresh.candidates_path(), {"s1": cand, "g1": {"kind": "gmail"}})
+    config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT}, "g1": {"decision": "keep", "at": AT}})
+    assert set(server.state()["decisions"]) == {"g1"}, "an approval from before proofs starts undecided"
+    server.run_apply()
+    assert "s1" not in config.read_json(wq.data / "applied.json", {}), "and isn't applied"
+    assert server.decide({"keys": ["s1"], "decision": "approve"})[1]["decisions"]["s1"]["proof"] == "p1"
+    assert set(server.state()["decisions"]) == {"g1", "s1"}
+    server.run_apply()
+    assert json.loads((wq.data / "applied.json").read_text())["s1"]["error"].startswith("Slack isn't linked.")
+    config.write_json(refresh.candidates_path(), {"s1": {**cand, "proof": "p2"}, "g1": {"kind": "gmail"}})
+    assert set(server.state()["decisions"]) == {"g1"}, "a new verdict asks you again"
+    assert server.decide({"keys": ["g1"], "decision": "keep"})[1]["decisions"] == {"g1": server.state()["decisions"]["g1"]}
+
+
 def test_apply_runs_once_at_a_time(wq, monkeypatch):
     started = []
     monkeypatch.setattr(server, "run_apply", lambda: started.append(1))

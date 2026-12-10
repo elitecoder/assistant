@@ -1890,6 +1890,7 @@ def test_a_quiet_save_is_offered_to_clear_only_with_proof(wq):
     assert found["noquote"] is None, "a save worth knowing needs a quote too"
     cands = page.render({**snap(slack=rows), "triage": tri})[1]
     assert sorted(cands) == ["done", "news"] and cands["done"]["link"] == rows[0]["link"]
+    assert cands["done"]["proof"] == page.proof_of(CLEAR) != cands["news"]["proof"], "each offer names its proof"
     clear = html[html.index('data-group="clear"'):html.index('data-group="aware"')]
     assert 'data-key="done"' in clear and "<b>Why it can go:</b> The work is done. Ana asked for a deploy check." in clear
     assert "Evidence: Done, shipped it." in clear
@@ -1917,6 +1918,17 @@ def test_a_quote_counts_only_in_its_own_thread_however_its_spaces_and_quote_mark
     assert tri["evidence"] == {rows[0]["link"]: curly}, "another save's quote proves nothing here"
 
 
+def test_a_quote_must_be_enough_words_from_one_message():
+    thread = [f"Ana, {on(T1)} [saved]: Can you check it?", f"You, {on(T2)}: Done, merged in #12"]
+
+    def proof(quote):
+        return {"verdict": "clear", "rule": "B", "evidence": quote, "note": "x"}
+    assert triage.quoted(proof("done, merged in #12"), thread)
+    for quote in ("[saved]", f"You, {on(T2)}", "check it? You", "Done"):
+        assert not triage.quoted(proof(quote), thread), quote
+    assert triage.quoted({"verdict": "needs_you", "rule": None, "evidence": "", "note": "x"}, thread)
+
+
 def test_an_answer_with_usable_verdicts_for_fewer_than_half_its_saves_fails(wq):
     rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n} about the slides", T1, saved=True)]) for n in range(3)]
     rows[0]["thread"] = [said("Ana", "Ask 0. Done, shipped it.", T1, saved=True)]
@@ -1937,8 +1949,12 @@ def test_a_message_that_mentions_you_is_marked_for_the_check(wq):
                                    said("Me", "On it", T2, mine=True, to_me=True)])
     assert triage.thread_lines(row) == [f"Ana, {on(T1)} [saved] [to you]: @Mukul Sharma @Bo can one of you sign off?",
                                         f"You, {on(T2)}: On it"]
-    assert "[to you] a message that mentions them by name" in triage.EVIDENCE_RUBRIC
-    assert "an ask to @group, <!here>, or <!channel> that nobody answered" in triage.EVIDENCE_RUBRIC
+    model = Model(evidence=answers({"sign off": OWE}))
+    triage.run(snap(slack=[row]), model, {})
+    assert model.of("evidence")[0][0]["thread"][0].startswith(f"Ana, {on(T1)} [saved] [to you]: ")
+    told = " ".join(model.prompts[-1].split())
+    assert "[to you] a message that @-mentions them or uses their first name" in told
+    assert "an ask to @group, <!here>, or <!channel> that nobody answered" in told
 
 
 def test_a_checked_save_is_checked_again_only_when_its_thread_changes(wq):

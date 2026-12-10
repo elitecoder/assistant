@@ -270,7 +270,7 @@ def test_unsubscribe_offers_only_senders_whose_mail_can_all_go(wq):
     rows = [unsub_mail("x-kept", "x@shop.example", "act"), unsub_mail("x-old", "x@shop.example", "news", "https://shop.example/u"),
             unsub_mail("y-1", "y@news.example", "news", "mailto:u@news.example"),
             unsub_mail("y-2", "y@news.example", "note", "https://news.example/u"),
-            unsub_mail("me", "me@example.com", "self", "https://example.com/u"),
+            unsub_mail("me", "me@example.com", "act", "https://example.com/u"),
             unsub_mail("z", "z@list.example", "shop")]
     html, cands = page.render({"built": "now", "status": [], "gmail": {"me@example.com": rows}})
     unsub = [c for c in cands.values() if c["kind"] == "unsub"]

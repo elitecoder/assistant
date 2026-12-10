@@ -208,7 +208,7 @@ its error at the top of the page, and the other sources still render.
 - **Open list**: the rows that need you. Slack saves whose thread moved
   recently, pull requests that ask for your review, Outlook mail a person sent
   you that you haven't replied to, and Gmail from a person that's unread or
-  starred, and notes you emailed yourself. Each row has **Done**, **Snooze** (3 days), **Drop**, and **Send to
+  starred, and mail you sent last, such as notes you emailed yourself. Each row has **Done**, **Snooze** (3 days), **Drop**, and **Send to
   Agent**, whatever the model said about it. Marks are saved on the server, so
   they follow you to another browser. In Pro mode, the rows the model sorted
   come first, in its lanes, in this order: **Do first** (someone is waiting on
@@ -488,7 +488,7 @@ in the other.
 |---|---|
 | Slack | Open when the thread moved in the last `close_after_days` days (14 by default); otherwise quiet. The rules also say why a quiet save looks finished (you had the last word, your own message, a read-only post, the thread moved on without you, an old ask nobody chased, an old promise, or a thread that ended on a question), but only the [evidence check](#the-evidence-check) offers a quiet save to clear. A save that can't be read isn't judged. |
 | Outlook | Needs you, worth reading, GitHub notifications, calendar notices, broadcasts and automated notices, and read mail older than 30 days. |
-| Gmail | Needs you (including every note you emailed yourself), worth a look, newsletters, shopping, notifications and promotions, and mail you never opened. |
+| Gmail | Needs you (including every conversation you sent last, such as a note you emailed yourself, from any of your addresses), worth a look, newsletters, shopping, notifications and promotions, and mail you never opened. |
 
 The rules live in `work_queue/inputs/`.
 
@@ -535,8 +535,8 @@ makes no model call.
 Who spoke last and how long a thread has been quiet never prove a save is
 finished. In Pro mode, the model reads each quiet Slack save's whole thread,
 not the page's excerpt, and returns one verdict. Each message shows who wrote
-it and the day; your own messages read **You**, and a message that mentions
-you by name is marked **[to you]**. An ask to a group, `@here`, or `@channel`
+it and the day; your own messages read **You**, and a message that
+@-mentions you or uses your first name is marked **[to you]**. An ask to a group, `@here`, or `@channel`
 that nobody answered counts as an ask of you.
 
 - **clear**, with the rule and the words from the thread that prove it: A,
@@ -548,16 +548,20 @@ that nobody answered counts as an ask of you.
   may have missed. It also needs a rule and a quote.
 - **needs_you**, with what you owe and to whom.
 
-A **clear** or **aware** without a rule or a quote isn't proof, and neither is
-a quote that isn't in that save's own thread (spaces, letter case, and curly
-quote marks don't matter), so the save stays under **Not checked yet**. A save
+A **clear** or **aware** without a rule or a quote isn't proof. Neither is a
+quote shorter than 8 characters, or one that isn't in the words of one message
+of that save's own thread (who wrote it and when don't count; spaces, letter
+case, and curly quote marks don't matter). The save stays under **Not checked
+yet**. A save
 the answer names twice gets no verdict. A save without a verdict is never
 offered: the model hasn't read it yet, its call failed, or Pro mode is off.
 
 A thread the check can't read in full is never sent and stays under **Not
-checked yet**: Slack gave only part of it (more than 200 replies, or a direct
-message's next two days hold more than 20 messages), a message is longer than
-12,000 characters, or the whole thread is. Secrets are removed first, as for
+checked yet**: a direct or group message saved outside a thread (the
+conversation goes on before and after it), a thread Slack gave only part of
+(more than 200 replies, or Slack wouldn't show the whole thread), a message
+longer than the 8,000 characters the scrub reads, a file or attachment with no
+text, or a whole thread longer than 12,000 characters. Secrets are removed first, as for
 every row.
 
 A refresh checks up to 40 saves, 8 to a call, after the other triage calls;
@@ -646,7 +650,9 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
   verdict can put **Approve** on a save. Each **clear** or **aware** must quote
   its own thread, nothing is applied until you approve it and select **Apply
   approvals**, and once the swaying save changes or leaves, the rest of its
-  call is checked again.
+  call is checked again. An approval stands only for the verdict it was given
+  on: when a save's verdict changes, or for an approval from before this
+  check, the save starts undecided again.
 
 ### When triage fails or stops
 
@@ -903,7 +909,7 @@ gives each reason once, and the next **Apply approvals** tries again.
 |---|---|
 | `~/.assistant/work-queue/sources.json` | Your linked sources |
 | `~/.assistant/work-queue/browser-profile/` | The Slack browser session |
-| `~/.claude/work-queue/` (or `$WQ_DATA`) | Decisions, applied results, marks, the TODOs rows were sent to and in which mode, the triage cache and budget reservations, what the last refresh found about each Ready for you item in `ready-checks.json`, the built page in `site/`, each row's id in `traces.json`, which unsorted rows were already noted today in `unsorted-noted.json`, the Gmail conversation behind each Gmail row in `emails.json`, the emails you archived or marked read in `mail-actions.json`, and the refresh snapshots in `work/`, including the row snapshots for **Since last night**, each row's source and a hash of its sender (never the name) in `rowctx.json` |
+| `~/.claude/work-queue/` (or `$WQ_DATA`) | Decisions, applied results, marks, the TODOs rows were sent to and in which mode, the triage cache and budget reservations, the evidence check's verdicts in `evidence-cache.json`, what the last refresh found about each Ready for you item in `ready-checks.json`, the built page in `site/`, each row's id in `traces.json`, which unsorted rows were already noted today in `unsorted-noted.json`, the Gmail conversation behind each Gmail row in `emails.json`, the emails you archived or marked read in `mail-actions.json`, and the refresh snapshots in `work/`, including the row snapshots for **Since last night**, each row's source and a hash of its sender (never the name) in `rowctx.json` |
 | `~/.assistant/effects/effects.jsonl` | The record of each Gmail change and unsubscribe, written before it runs; see [the effects record](effects.md) |
 | `~/.assistant/feedback/feedback.jsonl` | What you told Assistant on the page, one line each; see [Feedback](feedback.md) |
 | `~/.assistant/logs/work-queue.launchd.*` | The server's output |

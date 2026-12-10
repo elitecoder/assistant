@@ -824,7 +824,7 @@ def run_apply() -> None:
     error = ""
     try:
         cands = config.read_json(refresh.candidates_path(), {})
-        decisions = config.read_json(path("decisions.json"), {})
+        decisions = standing(config.read_json(path("decisions.json"), {}), cands)
         applied = config.read_json(applied_file, {})
         away = hidden_rows()
         for key, d in decisions.items():
@@ -882,6 +882,14 @@ def start_refresh():
     return 202, {"started": True}
 
 
+def standing(decisions: dict, cands: dict) -> dict:
+    """The decisions that still stand. An approval of a candidate with a proof, a Slack save the evidence check offered,
+    stands only for the proof it was given on: a new or changed verdict, or an approval from before proofs, starts
+    undecided."""
+    return {k: v for k, v in decisions.items()
+            if v.get("decision") != "approve" or (cands.get(k) or {}).get("proof") in (None, v.get("proof"))}
+
+
 def decide(body: dict):
     keys, decision = body.get("keys"), body.get("decision")
     cands = config.read_json(refresh.candidates_path(), {})
@@ -894,9 +902,9 @@ def decide(body: dict):
             if decision == "clear":
                 d.pop(k, None)
             else:
-                d[k] = {"decision": decision, "at": now()}
+                d[k] = {"decision": decision, "at": now(), **({"proof": cands[k]["proof"]} if "proof" in cands[k] else {})}
         config.write_json(decisions_file, d)
-    return 200, {"decisions": d}
+    return 200, {"decisions": standing(d, cands)}
 
 
 def start_apply():
@@ -1069,7 +1077,8 @@ def why_of(query: str) -> dict:
 
 def state() -> dict:
     queued = queued_view()
-    return {"decisions": config.read_json(path("decisions.json"), {}), "applied": config.read_json(path("applied.json"), {}),
+    decisions = standing(config.read_json(path("decisions.json"), {}), config.read_json(refresh.candidates_path(), {}))
+    return {"decisions": decisions, "applied": config.read_json(path("applied.json"), {}),
             "status": config.read_json(path("apply-status.json"), {}), "sent": sorted(queued), "queued": queued,
             "marks": config.read_json(path("marks.json"), {}), "mail": read_map("mail-actions.json"),
             "checks": read_map("ready-checks.json"), "refresh": refresh_state(), "feedback": feedback.views(),

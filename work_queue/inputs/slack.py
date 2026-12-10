@@ -30,13 +30,14 @@ from datetime import datetime
 from assistant.slack_focus.client import Client
 
 from work_queue import config, tools
+from work_queue.scrubber import SCRUB_MAX
 
 WAIT = 90
 BUSY = ("The Slack browser session is busy with another job: a refresh, Apply, or marking sent saves done. Try again "
         "in a few minutes.")
 PROMISE = re.compile(r"\b(I'?ll|I will|let me|I'?m going to)\b", re.I)
 TWO_DAYS = 172800
-THREAD_TEXT = 12000
+THREAD_TEXT = SCRUB_MAX
 
 
 def client_url(entry: dict) -> str:
@@ -91,12 +92,17 @@ def shape(client: Client, m: dict, limit: int = 900) -> dict:
 
 
 def whole(client: Client, msgs: list[dict], ts: str) -> list[dict]:
-    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved, and
-    `cut` one longer than THREAD_TEXT, which is cut."""
+    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved,
+    `to_me` one that mentions you or your first name, and `cut` one whose words aren't all here: longer than
+    THREAD_TEXT, which is cut, or a file or attachment with no text."""
+    first = (client.me_name or "").split(" ")[0]
+    named = re.compile(rf"\b{re.escape(first)}\b", re.I) if first else None
     out = []
     for m in msgs:
         s = shape(client, m, THREAD_TEXT + 1)
-        out.append({**s, "text": s["text"][:THREAD_TEXT], "cut": len(s["text"]) > THREAD_TEXT,
+        hidden = not s["text"].strip() and bool(m.get("files") or m.get("attachments"))
+        out.append({**s, "text": s["text"][:THREAD_TEXT], "cut": len(s["text"]) > THREAD_TEXT or hidden,
+                    "to_me": s["to_me"] or bool(named and named.search(s["text"])),
                     "mine": m.get("user") == client.me, "saved": m["ts"] == ts})
     return out
 
@@ -117,14 +123,14 @@ def context(client: Client, cid: str, ts: str) -> dict:
         replies = client.call("conversations.replies", {"channel": cid, "ts": root, "limit": 200})
         msgs = replies.get("messages") or msgs
     threaded = root != ts or bool(target.get("reply_count"))
-    cut = threaded and bool(replies.get("has_more"))
+    cut = threaded and (bool(replies.get("has_more")) or not replies.get("messages"))
     if threaded:
         after = [m for m in msgs if float(m["ts"]) > float(ts)]
     elif ch["kind"] in ("dm", "mpim"):
         window = client.call("conversations.history", {"channel": cid, "oldest": ts, "limit": 20,
                                                        "latest": f"{float(ts) + TWO_DAYS:.6f}"})
         after = sorted((m for m in window.get("messages") or [] if m["ts"] != ts), key=lambda m: float(m["ts"]))
-        cut = bool(window.get("has_more"))
+        cut = True  # a direct message without a thread has no whole thread: the conversation goes on before and after
     else:
         after = []
     before = [m for m in msgs if float(m["ts"]) < float(ts)] if threaded else []
@@ -179,9 +185,8 @@ def rows(entry: dict, client: Client, now: float) -> list[dict]:
                "where": rec["where"], "ctx": rec, "thread": thread, "thread_cut": cut,
                "title": f"{rec['where']}: saved message"}
         if group != "unread":
-            last = (rec["after"] or [rec["msg"]])[-1]
             topic = (rec["root"] or rec["msg"])["text"].split("\n")[0]
             row.update(title=f"{rec['where']}: {short(topic, 100) or '(no text)'}", topic=topic, who=rec["msg"]["who"],
-                       when=day(ts), evidence=f"{last['who']}, {day(last['ts'])}: “{short(last['text'], 150)}”")
+                       when=day(ts))
         out.append(row)
     return out

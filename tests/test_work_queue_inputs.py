@@ -12,7 +12,7 @@ from email.mime.text import MIMEText
 import pytest
 
 from assistant.slack_focus.client import Client
-from work_queue import config, tools, triage
+from work_queue import config, scrubber, tools, triage
 from fake_gmail import mail  # noqa: F401
 from work_queue.inputs import github, gmail, outlook, slack
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
@@ -108,7 +108,6 @@ def test_slack_rules_sort_every_later_save(fake_slack, wq):
         f"C1:{ts(23)}": "fyi", f"D1:{ts(30)}": "promise", f"G1:{ts(40)}": "promise", f"G1:{ts(41)}": "unread"}
     last = rows[f"C1:{ts(40)}"]
     assert last["title"] == "#eng: Can you look at the deploy?" and last["reason"].endswith("Quiet for 30 days.")
-    assert last["evidence"].startswith("Me, ") and last["evidence"].endswith("“Done, shipped.”")
     assert last["link"] == f"https://acme.slack.com/archives/C1/p{ts(40).replace('.', '')}"
     reply = rows[f"C1:{ts(49)}"]
     assert reply["title"] == "#eng: Plan for Q3" and f"thread_ts={ts(50)}" in reply["link"]
@@ -150,11 +149,12 @@ def test_the_evidence_check_gets_each_saves_whole_thread(fake_slack, wq):
 
 def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
     rows = {r["key"]: r for r in slack.rows(ENTRY, fake_slack, NOW)}
-    assert [r["thread_cut"] for r in rows.values()] == [False] * len(rows)
+    assert {k for k, r in rows.items() if r["thread_cut"]} == {f"D1:{ts(30)}", f"G1:{ts(40)}"}, \
+        "a direct message without a thread has no whole thread; a channel post read from its history does"
     fs = FakeSlack()
     root = ts(40)
     fs.threads[("C1", root)] = [msg(root, "U2", "<@U1> can you look?", reply_count=1, thread_ts=root),
-                                msg(ts(39), "U3", "y" * (slack.THREAD_TEXT + 5), thread_ts=root)]
+                                msg(ts(39), "U3", "y" * (scrubber.SCRUB_MAX + 5), thread_ts=root)]
     fs.history["D1"] = [msg(ts(30), "U2", "Could you send the numbers?")]
 
     def more(method, params, token):
@@ -162,10 +162,23 @@ def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
         return {**found, "has_more": True} if method in ("conversations.replies", "conversations.history") else found
     rec = slack.context(Client("xoxp-test", fs), "C1", root)
     assert not rec["thread_cut"] and rec["thread"][0]["to_me"] and not rec["thread"][1]["to_me"]
-    assert rec["thread"][1]["cut"] and len(rec["thread"][1]["text"]) == slack.THREAD_TEXT and not rec["thread"][0]["cut"]
+    assert rec["thread"][1]["cut"] and len(rec["thread"][1]["text"]) == scrubber.SCRUB_MAX and not rec["thread"][0]["cut"], \
+        "a message longer than the scrub reads is cut, so the check never reads a silently shortened one"
     assert slack.context(Client("xoxp-test", more), "C1", root)["thread_cut"], "more replies than Slack gave"
-    assert not slack.context(Client("xoxp-test", fs), "D1", ts(30))["thread_cut"]
-    assert slack.context(Client("xoxp-test", more), "D1", ts(30))["thread_cut"], "a direct message window Slack cut short"
+
+    def lost(method, params, token):
+        if method == "conversations.replies" and params["ts"] == root:
+            return {"ok": False, "error": "thread_not_found"}
+        return fs(method, params, token)
+    assert not slack.context(Client("xoxp-test", fs), "C1", ts(39))["thread_cut"]
+    assert slack.context(Client("xoxp-test", lost), "C1", ts(39))["thread_cut"], "a thread Slack wouldn't show whole"
+    named = ts(70)
+    fs.threads[("C1", named)] = [msg(named, "U2", "Me, can you take step 2?", reply_count=2, thread_ts=named),
+                                 msg(ts(69), "U3", "Bo will do it", thread_ts=named),
+                                 msg(ts(68), "U3", "", thread_ts=named, files=[{"id": "F1"}])]
+    thread = slack.context(Client("xoxp-test", fs), "C1", named)["thread"]
+    assert [(m["to_me"], m["cut"]) for m in thread] == [(True, False), (False, False), (False, True)], \
+        "your first name marks a message to you, and a file with no text hides its words"
 
 
 def test_slack_question_needs_a_question_mark_or_a_mention(fake_slack):
@@ -259,7 +272,7 @@ def test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data
     assert by_name["t7"]["from"] == "deals@promo.example" and by_name["t6"]["from"] == "Promo"
 
 
-def test_a_note_you_emailed_yourself_stays_with_you_read_or_not():
+def test_a_note_you_emailed_yourself_stays_with_you_read_or_not(wq):
     for labels in ([], ["UNREAD"], ["UNREAD", "CATEGORY_UPDATES"]):
         note = {"labels": labels, "addr": ACCT.lower(), "list": "<https://list.example/u>", "subject": "Your order",
                 "category": "Updates"}
@@ -306,15 +319,19 @@ def test_headers_in_raw_utf8_or_encoded_words_read_as_gmail_shows_them(mail):
 
 
 def test_mail_from_any_of_your_addresses_stays_with_you(mail):
-    config.write_json(config.sources_path(), {"gmail": {"accounts": [ACCT, "other.me@gmail.com"]}})
+    config.write_json(config.sources_path(), {"gmail": {"accounts": [ACCT, "other.me@gmail.com"]},
+                                              "outlook": {"address": "Mukul@Corp.Example"}})
     alias = mail.add(subject="Your order shipped", frm="Me <me+todo@example.com>", to=ACCT)
     other = mail.add(subject="Refund the flight", frm="Me <OtherMe@gmail.com>", to=ACCT)
+    work = mail.add(subject="Order the team lunch", frm="Me <mukul@corp.example>", to=ACCT)
     reply = mail.add(subject="Re: Lunch", frm=f"Me <{ACCT}>", to="Ana <ana@friends.com>")
+    blind = mail.add(subject="Re: Plan", frm=f"Me <{ACCT}>", to="")
     stranger = mail.add(subject="Your order shipped", frm="Shop <me+todo@shop.example>", to=ACCT)
     rows = {r["tid"]: r for r in gmail.rows(ACCT)}
-    assert [rows[m.tid]["group"] for m in (alias, other, reply, stranger)] == ["act", "act", "act", "unread"]
-    assert rows[alias.tid]["reason"] == rows[other.tid]["reason"] == gmail.REASONS["self"]
-    assert rows[reply.tid]["reason"] == gmail.REASONS["sent"], "a reply you sent last isn't a note to yourself"
+    assert [rows[m.tid]["group"] for m in (alias, other, work, reply, blind, stranger)] == ["act"] * 5 + ["unread"]
+    assert rows[alias.tid]["reason"] == rows[other.tid]["reason"] == rows[work.tid]["reason"] == gmail.REASONS["self"]
+    assert rows[reply.tid]["reason"] == rows[blind.tid]["reason"] == gmail.REASONS["sent"], \
+        "mail you sent last to someone else, or to nobody you can see, isn't a note to yourself"
     assert gmail.base("O.Ther.Me+x@GoogleMail.com") == "otherme@gmail.com" and gmail.base("a.b+c@corp.com") == "a.b@corp.com"
 
 

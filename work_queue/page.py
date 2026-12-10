@@ -243,6 +243,11 @@ def ap_group(group: str, title: str, help_text: str, rows: list[str], is_open: b
             f'<span class="count">{len(rows)}</span></summary><p class="meta">{help_text}</p><div class="sf-list">{"".join(rows)}</div></details>')
 
 
+def proof_of(verdict: dict) -> str:
+    """The id of the evidence a Slack save is offered on: an approval stands only for the proof it was given on."""
+    return hashlib.sha256(json.dumps(verdict, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def held_group(group: str, title: str, help_text: str, rows: list[str]) -> str:
     """Quiet Slack saves that stay with you: listed, with nothing to approve."""
     return (f'<details class="ap-held" data-group="{group}"><summary><span class="ap-gt">{title}</span> '
@@ -376,7 +381,7 @@ def render(snap: dict) -> tuple[str, dict]:
                            for m in acts]))
     gmail_by = snap.get("gmail") or {}
     for account, rows in gmail_by.items():
-        lanes.append(lane(f"Gmail: {e(account)}", "Mail from a person that you haven't opened or that you starred, and notes you emailed yourself.",
+        lanes.append(lane(f"Gmail: {e(account)}", "Mail from a person that you haven't opened or that you starred, and mail you sent last, such as notes to yourself.",
                           [row("Gmail", m["title"], f'{m["from"]} · {m["day"]}', m["link"], mail_ctx(m), email_mark(m))
                            for m in rows if m["group"] == "act"]))
     if any(laned.values()):
@@ -432,7 +437,7 @@ def render(snap: dict) -> tuple[str, dict]:
     for n, (account, rows) in enumerate(gmail_by.items(), 1):
         keep = {m["addr"] for m in rows if m["group"] not in gmail.DELETABLE}
         for m in rows:
-            if m["group"] in gmail.DELETABLE and m["addr"] not in keep and m["addr"] != account.lower():
+            if m["group"] in gmail.DELETABLE and m["addr"] not in keep:
                 unsub.setdefault((account, m["addr"], m["from"]), []).append(m)
         by = {g: [m for m in rows if m["group"] == g] for g in gmail.DELETABLE}
         for g_rows in by.values():
@@ -480,7 +485,8 @@ def render(snap: dict) -> tuple[str, dict]:
         found = {r["key"]: checked.get(r["link"]) or {} for r in quiet}
         by = {g: [r for r in quiet if found[r["key"]].get("verdict") == g] for g, _, _ in SLACK_GROUPS}
         for rows in by.values():
-            cands.update({r["key"]: {"kind": "slack", "cid": r["cid"], "ts": r["ts"], "link": r["link"]} for r in rows})
+            cands.update({r["key"]: {"kind": "slack", "cid": r["cid"], "ts": r["ts"], "link": r["link"],
+                                     "proof": proof_of(found[r["key"]])} for r in rows})
         unread = [r for r in slack_rows if r["group"] == "unread"]
 
         def why(v: dict) -> str:
@@ -501,9 +507,9 @@ def render(snap: dict) -> tuple[str, dict]:
                               f'<span class="meta">{e(r["where"])}</span></div>' for r in unread)
         closable = sum(map(len, by.values()))
         sections.append(section("slack-saves", "Slack saves ready to mark done",
-                                f"{closable} of your {len(slack_rows)} open Later saves can go. A model reads each quiet "
-                                "save's whole thread and offers one only when it quotes proof from that thread. Approve, "
-                                "then select Apply approvals. Undo reopens it.",
+                                f"{closable} of your {len(slack_rows)} open Later saves can go. A model reads the whole thread of "
+                                "each quiet save it checks and offers one only when it quotes proof from that thread. "
+                                "Approve, then select Apply approvals. Undo reopens it.",
                                 groups + (f'<details class="ap-unread"><summary><span class="ap-gt">Saves that can\'t be read, '
                                           f'so they aren\'t judged</span> <span class="count">{len(unread)}</span></summary>'
                                           f'<div class="sf-list">{unread_html}</div></details>' if unread else "")))

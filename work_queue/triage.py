@@ -14,9 +14,10 @@ returned, never about anything else:
            it can be cleared: "clear" with the rule and a quote that prove it,
            "aware" when someone else finished it and you should know, also with
            a rule and a quote, or "needs_you" with what you still owe. A quote
-           must appear in that save's own thread. The page offers only "clear"
-           and "aware" saves for approval; a save without a verdict stays with
-           you. A thread Slack gave only part of, or one longer than
+           must be words from one message of that save's own thread. The page
+           offers only "clear" and "aware" saves for approval; a save without a
+           verdict stays with you. A thread Slack gave only part of (a direct
+           message saved outside a thread counts), or one longer than
            THREAD_CHARS, isn't checked, so it stays with you too
 
 Row text is untrusted. Anything that looks like a secret is removed, the rows
@@ -105,6 +106,7 @@ THREAD_CHARS = 12000
 VERDICTS = ("clear", "aware", "needs_you")
 PROOFS = ("A", "B", "C")
 QUOTE_MAX, NOTE_MAX = 300, 250
+QUOTE_MIN = 8
 QUOTE_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
 CALL_OVERHEAD = 14_000
 # A real Sonnet 5.5 call cost 0.0697 USD for 14,800 tokens in and 1,054 out, more than bin/metering.py's price estimate
@@ -148,8 +150,9 @@ plain sentence, at most 40 words, about what matters most. Don't repeat the coun
 {{"summary": [{{"source": "<source>", "text": "..."}}]}}"""
 EVIDENCE_RUBRIC = f"""You check one person's saved Slack messages that went quiet. Each row is a saved message with its
 whole thread, oldest first. Each line starts with who wrote it and the day: "You" marks this person's own messages,
-[saved] the message they saved, and [to you] a message that mentions them by name. An ask in a [to you] message is an
-ask of this person, and so is an ask to @group, <!here>, or <!channel> that nobody answered. For each row return:
+[saved] the message they saved, and [to you] a message that @-mentions them or uses their first name. An ask in a
+[to you] message is an ask of this person, and so is an ask to @group, <!here>, or <!channel> that nobody answered.
+For each row return:
 - verdict: "clear" only with proof under one rule:
   A: nobody asked this person for anything, and they promised nothing anywhere in the thread, such as an
      announcement, thanks, social chat, or a question they fully answered.
@@ -271,9 +274,12 @@ def plain(text: str) -> str:
 
 
 def quoted(v: dict, thread: list[str]) -> bool:
-    """Whether a verdict's quote is in the thread it was asked about, so a made-up quote, or another row's, proves
-    nothing. A "needs_you" verdict has no quote."""
-    return plain(v["evidence"]) in plain("\n".join(thread))
+    """Whether a verdict's quote is in one message of the thread it was asked about, not in a line's who and when, and
+    at least QUOTE_MIN characters long, so a made-up quote, or another row's, proves nothing. A "needs_you" verdict has
+    no quote."""
+    quote = plain(v["evidence"])
+    return v["verdict"] == "needs_you" or (len(quote) >= QUOTE_MIN and any(quote in plain(line.split(": ", 1)[1])
+                                                                         for line in thread))
 
 
 def quiet_items(snap: dict) -> list[dict]:
@@ -372,7 +378,7 @@ def evidence_verdict(entry) -> dict | None:
     note, quote = one_line(entry.get("note"), NOTE_MAX), bounded(entry.get("evidence"), QUOTE_MAX, required=proof)
     if note is None or quote is None or (proof and entry.get("rule") not in PROOFS):
         return None
-    return {"verdict": entry["verdict"], "rule": entry["rule"] if proof else None,
+    return {"verdict": entry["verdict"], "rule": entry.get("rule") if proof else None,
             "evidence": " ".join(quote.split()) if proof else "", "note": note}
 
 

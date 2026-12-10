@@ -7,7 +7,8 @@ change. Rules sort each conversation by Gmail's own labels and headers:
 - act       a person wrote to you in Primary, and it's unread or starred; or
             you sent the last message, such as a note you emailed yourself,
             read or not. Your addresses are this account, your other linked
-            Gmail accounts, and their +tag forms (and dotted forms on gmail.com)
+            Gmail accounts, your Outlook address, and their +tag forms (and
+            dotted forms on gmail.com)
 - unsorted  other Primary mail from a person; it stays with you
 - news      a mailing list (it has a List-Unsubscribe header)
 - shop      an order, shipping, or receipt update
@@ -174,8 +175,10 @@ def base(addr: str) -> str:
 
 
 def yours(account: str) -> set[str]:
-    """Your addresses, as base() writes them: this account and your other linked Gmail accounts."""
-    linked = (config.load().get("gmail") or {}).get("accounts") or []
+    """Your addresses, as base() writes them: this account, your other linked Gmail accounts, and your Outlook
+    address."""
+    doc = config.load()
+    linked = [*((doc.get("gmail") or {}).get("accounts") or []), (doc.get("outlook") or {}).get("address") or account]
     return {base(a) for a in [account, *linked]}
 
 
@@ -205,7 +208,7 @@ def rows(account: str) -> list[dict]:
         group = group_of(t, mine)
         if base(t["addr"]) in mine:
             to = {base(a) for a in re.findall(r"[\w.+'-]+@[\w.-]+", t["to"])}
-            reason = REASONS["self"] if to <= mine else REASONS["sent"]
+            reason = REASONS["self"] if to and to <= mine else REASONS["sent"]
         else:
             reason = REASONS.get(group) or "You never opened it, and it doesn't need you."
         place = "all" if t["archived"] else "inbox"
