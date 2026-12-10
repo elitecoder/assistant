@@ -483,7 +483,7 @@ def test_a_busy_telemetry_database_never_delays_an_answer_but_every_record_still
         finished.set()
 
     monkeypatch.setattr(feedback.telemetry, "emit_many", stuck_until_answered)
-    cands = {f"cand-{n}": {"kind": "slack", "cid": "C1", "ts": "1.1", "link": LINK} for n in range(40)}
+    cands = {f"cand-{n}": {"kind": "slack", "cid": "C1", "ts": "1.1", "link": LINK, "proof": "p1"} for n in range(40)}
     config.write_json(refresh.candidates_path(), cands)
     code, raw, _ = http("/api/decide", {"keys": list(cands), "decision": "approve"})
     answered.set()  # the answer is already here; had it waited for telemetry this would never be reached in time

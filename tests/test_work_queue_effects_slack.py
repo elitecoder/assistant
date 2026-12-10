@@ -414,8 +414,8 @@ def test_the_ledger_holds_only_pointers_for_a_save(wq):
 
 def test_apply_still_marks_a_save_and_the_page_answers_are_as_they_were(wq):
     slack_answers(wq, {SAVE: DONE})
-    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1}})
-    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT}})
+    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1, "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT, "proof": "p1"}})
     server.run_apply()
     assert applied(wq) == {SAVE: DONE}
     assert json.loads((wq.data / "apply-job.json").read_text()) == [

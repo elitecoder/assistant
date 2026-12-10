@@ -99,7 +99,7 @@ def block_text(node) -> list[str]:
     if not isinstance(node, dict):
         return []
     own = [node["text"]] if isinstance(node.get("text"), str) else []
-    if node.get("type") == "user" and node.get("user_id"):
+    if node.get("user_id"):
         own.append(f"<@{node['user_id']}>")
     return [*own, *block_text(list(node.values()))]
 

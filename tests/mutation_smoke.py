@@ -1174,7 +1174,7 @@ CHECKS = (
     (
         'a mention inside a block marks the message to you',
         'work_queue/inputs/slack.py',
-        '    if node.get("type") == "user" and node.get("user_id"):\n',
+        '    if node.get("user_id"):\n',
         '    if False:\n',
         'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
     ),
