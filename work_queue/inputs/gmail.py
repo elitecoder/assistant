@@ -4,15 +4,15 @@ A refresh reads every inbox conversation plus unread mail outside the inbox,
 and reuses a conversation from the last snapshot when its messages didn't
 change. Rules sort each conversation by Gmail's own labels and headers:
 
-- act       a person wrote to you in Primary, and it's unread or starred
+- act       a person wrote to you in Primary, and it's unread or starred; or a
+            note you emailed yourself, read or not
 - unsorted  other Primary mail from a person; it stays with you
-- self      a note you emailed yourself
 - news      a mailing list (it has a List-Unsubscribe header)
 - shop      an order, shipping, or receipt update
 - note      an automated notice, a promotion, or a social notification
-- unread    news, shop, note, or self mail that you never opened
+- unread    news, shop, or note mail that you never opened
 
-Only news, shop, note, self, and unread can be approved for Trash.
+Only news, shop, note, and unread can be approved for Trash.
 """
 from __future__ import annotations
 
@@ -26,13 +26,13 @@ from email.policy import Compat32
 
 from work_queue import config, gmail_imap, tools
 
-DELETABLE = ("unread", "news", "shop", "note", "self")
+DELETABLE = ("unread", "news", "shop", "note")
 AUTOMATED = re.compile(r"(^|[._-])(no-?reply|do-?not-?reply|notifications?|alerts?|mailer-daemon|updates?)@")
 SHOP = re.compile(r"\b(order|shipped|shipping|delivered|delivery|receipt|your purchase|refund)\b", re.I)
 REASONS = {
     "act": "A person wrote to you, and you haven't opened it or you starred it.",
     "unsorted": "Mail from a person. It stays with you.",
-    "self": "A note you emailed yourself. Delete it if you're done with it.",
+    "self": "A note you emailed yourself. It stays with you until you act on it.",
     "news": "A mailing list or newsletter.",
     "shop": "An order, shipping, or receipt update. The store keeps your order history.",
     "note": "An automated notice or a promotion. Nothing to reply to.",
@@ -164,8 +164,8 @@ def fetch(account: str) -> list[dict]:
 def group_of(t: dict, account: str) -> str:
     unread, a = "UNREAD" in t["labels"], t["addr"]
     if a == account.lower():
-        group = "self"
-    elif t["list"]:
+        return "act"
+    if t["list"]:
         group = "news"
     elif SHOP.search(t["subject"]):
         group = "shop"
@@ -185,7 +185,8 @@ def rows(account: str) -> list[dict]:
     out = []
     for t in fetch(account):
         group = group_of(t, account)
-        reason = REASONS.get(group) or "You never opened it, and it doesn't need you."
+        reason = (REASONS["self"] if t["addr"] == account.lower()
+                  else REASONS.get(group) or "You never opened it, and it doesn't need you.")
         place = "all" if t["archived"] else "inbox"
         out.append({
             "key": "gmail:" + hashlib.sha1(f"{account}:{t['tid']}".encode()).hexdigest()[:12], "account": account,

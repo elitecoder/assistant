@@ -9,6 +9,24 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 
 ## [Unreleased]
 
+### Changed
+- Offer a quiet Slack save to clear only with proof. The Work queue's rules
+  judged saves by who spoke last and how long a thread was quiet, and offered
+  open promises and unanswered asks for clearing: a review of 255 offered saves
+  found 106 still needed you. In Pro mode, the model now reads each quiet
+  save's whole thread and answers **clear** (with the rule and a quote that
+  prove it), **aware** (someone else finished it, and you should know), or
+  **needs_you** (with what you owe). Only clear and aware saves can be
+  approved. Saves you still owe, and saves the model hasn't read, are listed
+  without **Approve**. A refresh checks up to 40 saves, and verdicts are cached
+  until a thread changes, in `$WQ_DATA/evidence-cache.json`.
+- Keep every note you emailed yourself under **Needs you** in Gmail, read or
+  not. It used to be offered for Trash, and all 37 in a review still needed you.
+
+### Removed
+- Remove **Approve all** from every approval group. Each row is approved on its
+  own.
+
 ### Added
 - Add a catch-up for when you return to a Claude session after an idle gap.
   With `ASSISTANT_IDLE_RETURN=1`, your first prompt after an hour or more away

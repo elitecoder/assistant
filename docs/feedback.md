@@ -20,7 +20,7 @@ One line each time you:
 | Select the same button again to clear it | undo |
 | Select **Send to Agent**, on a row, an email or the **Send to agents** tab | send (or send hands-off, when you pick Hands-off) |
 | Select **Done** on a Ready for you result | you cleared a result |
-| Select **Approve**, **Keep** or **Undo** on a row waiting for approval, or **Approve all** (one line per row) | approve, keep, or undo |
+| Select **Approve**, **Keep** or **Undo** on a row waiting for approval | approve, keep, or undo |
 | Select **Archive**, **Mark read** or **Undo** on a Gmail email | archive, mark read, or undo |
 | Select **Copy draft** | you used the draft |
 | Tap the thumbs-down on an item; then, if you like, **Add a reason** (or **Change** it later) | wrong, and its reason |

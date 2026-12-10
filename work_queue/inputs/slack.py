@@ -3,8 +3,7 @@
 The open Later list comes from your signed-in browser session
 (work_queue/slack_browser.py). The context and the reply checks come from the
 read-only focus-board client with your user token ($SLACK_USER_TOKEN), so every
-refresh re-reads each thread and sees new replies. Rules, not judgment, decide
-which saves look finished:
+refresh re-reads each thread and sees new replies. Rules sort each save:
 
 - open      the thread moved in the last `close_after_days` days, so it stays with you
 - last      you wrote the last message, and nobody asked anything since
@@ -15,6 +14,10 @@ which saves look finished:
 - fyi       a channel post that doesn't mention you, and you never replied
 - stale     someone asked, you didn't answer in Slack, and nobody followed up
 - unread    the save can't be read, so it isn't judged
+
+Every group but open and unread is a quiet save. A rule never proves a quiet
+save is finished: triage's evidence check reads its `thread` and decides
+(work_queue/triage.py).
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ BUSY = ("The Slack browser session is busy with another job: a refresh, Apply, o
         "in a few minutes.")
 PROMISE = re.compile(r"\b(I'?ll|I will|let me|I'?m going to)\b", re.I)
 TWO_DAYS = 172800
+THREAD_TEXT = 2000
 
 
 def client_url(entry: dict) -> str:
@@ -80,10 +84,15 @@ def later(entry: dict) -> list[dict]:
     return [i for i in out["items"] if i.get("item_type") == "message"]
 
 
-def shape(client: Client, m: dict) -> dict:
+def shape(client: Client, m: dict, limit: int = 900) -> dict:
     text = m.get("text") or ""
     return {"who": client.user_name(m.get("user", "")) or m.get("username") or "bot", "user": m.get("user", ""),
-            "ts": m["ts"], "text": client.clean(text)[:900], "to_me": f"<@{client.me}>" in text}
+            "ts": m["ts"], "text": client.clean(text)[:limit], "to_me": f"<@{client.me}>" in text}
+
+
+def whole(client: Client, msgs: list[dict], ts: str) -> list[dict]:
+    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved."""
+    return [{**shape(client, m, THREAD_TEXT), "mine": m.get("user") == client.me, "saved": m["ts"] == ts} for m in msgs]
 
 
 def context(client: Client, cid: str, ts: str) -> dict:
@@ -108,10 +117,12 @@ def context(client: Client, cid: str, ts: str) -> dict:
         after = sorted((m for m in window.get("messages") or [] if m["ts"] != ts), key=lambda m: float(m["ts"]))
     else:
         after = []
+    before = [m for m in msgs if float(m["ts"]) < float(ts)] if threaded else []
     return {**rec, "thread_ts": root, "msg": shape(client, target),
             "root": shape(client, msgs[0]) if root != ts else None,
             "after": [shape(client, m) for m in after[-4:]], "after_n": len(after),
-            "me_after": any(m.get("user") == client.me for m in after)}
+            "me_after": any(m.get("user") == client.me for m in after),
+            "thread": whole(client, [*before, target, *after], ts)}
 
 
 def classify(rec: dict, me: str, now: float, close_after_days: int) -> tuple[str, str]:
@@ -151,10 +162,11 @@ def rows(entry: dict, client: Client, now: float) -> list[dict]:
     for item in later(entry):
         cid, ts = item["item_id"], item["ts"]
         rec = context(client, cid, ts)
+        thread = rec.pop("thread", [])
         group, reason = classify(rec, client.me, now, int(entry.get("close_after_days") or 14))
         link = client.permalink(cid, ts, rec.get("thread_ts") or ts)
         row = {"key": f"{cid}:{ts}", "cid": cid, "ts": ts, "group": group, "reason": reason, "link": link,
-               "where": rec["where"], "ctx": rec, "title": f"{rec['where']}: saved message"}
+               "where": rec["where"], "ctx": rec, "thread": thread, "title": f"{rec['where']}: saved message"}
         if group != "unread":
             last = (rec["after"] or [rec["msg"]])[-1]
             topic = (rec["root"] or rec["msg"])["text"].split("\n")[0]

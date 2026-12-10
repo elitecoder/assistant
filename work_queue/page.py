@@ -49,14 +49,13 @@ LANES = [
 UNSORTED = ('<div class="sf-group"><h3>Not sorted yet</h3><p class="meta">The model hasn\'t put these in a lane yet, '
             'so they\'re grouped by where they came from.</p></div>')
 SLACK_GROUPS = [
-    ("last", "You had the last word", "You replied, and nobody asked anything after."),
-    ("ownnote", "Your own messages", "Messages of yours you saved. Nobody replied."),
-    ("fyi", "Read-only posts", "Channel posts that don't mention you. You never replied."),
-    ("moved", "The thread moved on without you", "You replied, and later messages didn't need you."),
-    ("stale", "Old asks nobody chased", "Someone asked, you didn't answer in Slack, and nobody followed up."),
-    ("promise", "Your old promises nobody chased", "Closing these drops the promise. Check them more carefully."),
-    ("question", "Threads that ended with a question", "The last message asks something, but nobody followed up."),
+    ("clear", "Done, or nothing was asked", "The check found proof for each one: the rule it meets, and the words "
+     "from the thread that show it."),
+    ("aware", "Worth knowing first", "Someone else finished these, or something changed. Read what happened, then "
+     "approve the ones you've seen."),
 ]
+PROOF = {"A": "Nobody asked you for anything, and you promised nothing.", "B": "The work is done.",
+         "C": "It no longer applies."}
 OUTLOOK_GROUPS = [
     ("gh", "GitHub notifications", "Bot comments, CI results, and PR updates. GitHub keeps all of them."),
     ("cal", "Calendar notices", "Meeting responses, cancellations, and out-of-office notes."),
@@ -68,7 +67,6 @@ GMAIL_GROUPS = [
     ("news", "Newsletters and mailing lists", "Most are on the web too."),
     ("shop", "Shopping and receipts", "The store keeps your order history."),
     ("note", "Notifications and promotions", "Automated notices, promotions, and social updates."),
-    ("self", "Notes you sent yourself", "Delete the ones you're done with."),
 ]
 
 
@@ -174,12 +172,12 @@ def buttons(undo: str = "ap-undo", ok: str = "Approve", feedback: str = "") -> s
 
 
 def ap_row(key: str, title: str, link: str, ctx: str, why: str, kind: str, undo: str = "ap-undo", ev: str = "",
-           m: dict | None = None, feedback: bool = False) -> str:
+           m: dict | None = None, feedback: bool = False, label: str = "Why it can go:") -> str:
     """One row you can approve. An email row (`m`) also has the email actions."""
     evidence = f'<span class="ap-ev">Evidence: {e(ev)}</span>' if ev else ""
     return (f'<div class="ap-row{" em-row" if m else ""}" data-key="{e(key)}" data-kind="{kind}"{em_data(m) if m else ""}>'
             f'<div class="ap-text"><a href="{e(link)}"{NEWTAB} class="sf-title">{e(title)}</a>{ctx}'
-            f'<span class="ap-why"><b>Why it can go:</b> {e(why)}</span>{evidence}<span class="ap-status"></span>'
+            f'<span class="ap-why"><b>{label}</b> {e(why)}</span>{evidence}<span class="ap-status"></span>'
             f'{em_acts(m) if m else ""}</div>{buttons(undo, feedback=fb_span(feedback, "candidate", key))}</div>')
 
 
@@ -240,9 +238,22 @@ def row_context(snap: dict) -> dict:
 
 
 def ap_group(group: str, title: str, help_text: str, rows: list[str], is_open: bool = False) -> str:
+    """A group of rows you approve one at a time."""
     return (f'<details class="ap-group" data-group="{group}"{" open" * is_open}><summary><span class="ap-gt">{title}</span> '
-            f'<span class="count">{len(rows)}</span><button class="btn ap-all" onclick="event.preventDefault();approveGroup(this)">'
-            f'Approve all {len(rows)}</button></summary><p class="meta">{help_text}</p><div class="sf-list">{"".join(rows)}</div></details>')
+            f'<span class="count">{len(rows)}</span></summary><p class="meta">{help_text}</p><div class="sf-list">{"".join(rows)}</div></details>')
+
+
+def held_group(group: str, title: str, help_text: str, rows: list[str]) -> str:
+    """Quiet Slack saves that stay with you: listed, with nothing to approve."""
+    return (f'<details class="ap-held" data-group="{group}"><summary><span class="ap-gt">{title}</span> '
+            f'<span class="count">{len(rows)}</span></summary><p class="meta">{help_text}</p>'
+            f'<div class="sf-list">{"".join(rows)}</div></details>') if rows else ""
+
+
+def held_row(r: dict, label: str, text: str) -> str:
+    return (f'<div class="ap-hrow" data-key="{e(r["key"])}"><div class="ap-text"><a href="{e(r["link"])}"{NEWTAB} '
+            f'class="sf-title">{e(r["title"])}</a>{ctx_html(r["ctx"])}<span class="ap-why"><b>{label}</b> {e(text)}</span>'
+            '</div></div>')
 
 
 def mail_ctx(m: dict) -> str:
@@ -365,7 +376,7 @@ def render(snap: dict) -> tuple[str, dict]:
                            for m in acts]))
     gmail_by = snap.get("gmail") or {}
     for account, rows in gmail_by.items():
-        lanes.append(lane(f"Gmail: {e(account)}", "Mail from a person that you haven't opened, or that you starred.",
+        lanes.append(lane(f"Gmail: {e(account)}", "Mail from a person that you haven't opened or that you starred, and notes you emailed yourself.",
                           [row("Gmail", m["title"], f'{m["from"]} · {m["day"]}', m["link"], mail_ctx(m), email_mark(m))
                            for m in rows if m["group"] == "act"]))
     if any(laned.values()):
@@ -464,18 +475,34 @@ def render(snap: dict) -> tuple[str, dict]:
         tabs.append(("mailbox", "Email", need, "var(--c-outlook)"))
 
     if snap.get("slack") is not None:
-        by = {g: [r for r in slack_rows if r["group"] == g] for g, _, _ in SLACK_GROUPS}
+        checked = (tri or {}).get("evidence") or {}
+        quiet = [r for r in slack_rows if r["group"] not in ("open", "unread")]
+        found = {r["key"]: checked.get(r["link"]) or {} for r in quiet}
+        by = {g: [r for r in quiet if found[r["key"]].get("verdict") == g] for g, _, _ in SLACK_GROUPS}
         for rows in by.values():
             cands.update({r["key"]: {"kind": "slack", "cid": r["cid"], "ts": r["ts"], "link": r["link"]} for r in rows})
         unread = [r for r in slack_rows if r["group"] == "unread"]
-        groups = "".join(ap_group(g, t, h, [ap_row(r["key"], r["title"], r["link"], ctx_html(r["ctx"]), r["reason"], "slack",
-                                                   ev=r["evidence"], feedback=pro) for r in by[g]]) for g, t, h in SLACK_GROUPS if by[g])
+
+        def why(v: dict) -> str:
+            return f'{PROOF[v["rule"]]} {v["note"]}' if v["verdict"] == "clear" else v["note"]
+        groups = "".join(ap_group(g, t, h, [ap_row(r["key"], r["title"], r["link"], ctx_html(r["ctx"]), why(found[r["key"]]),
+                                                   "slack", ev=found[r["key"]]["evidence"], feedback=pro,
+                                                   label="Why it can go:" if g == "clear" else "What happened:")
+                                            for r in by[g]]) for g, t, h in SLACK_GROUPS if by[g])
+        groups += held_group("needs-you", "Still needs you", "The check found something you still owe in each thread. "
+                             "Mark it done in Slack once it's handled.",
+                             [held_row(r, "What you owe:", found[r["key"]]["note"])
+                              for r in quiet if found[r["key"]].get("verdict") == "needs_you"])
+        groups += held_group("unchecked", "Not checked yet", "The check hasn't read these threads yet, so they stay "
+                             "with you. Each refresh checks more of them.",
+                             [held_row(r, "Why the rules flagged it:", r["reason"]) for r in quiet if not found[r["key"]]])
         unread_html = "".join(f'<div class="ap-urow"><a href="{e(r["link"])}"{NEWTAB}>Open in Slack</a> '
                               f'<span class="meta">{e(r["where"])}</span></div>' for r in unread)
         closable = sum(map(len, by.values()))
         sections.append(section("slack-saves", "Slack saves ready to mark done",
-                                f"{closable} of your {len(slack_rows)} open Later saves. Each row says why it looks finished, "
-                                "with the last message as evidence. Approve, then select Apply approvals. Undo reopens it.",
+                                f"{closable} of your {len(slack_rows)} open Later saves can go. A model read each quiet "
+                                "save's whole thread and offers one only with proof. Approve, then select Apply "
+                                "approvals. Undo reopens it.",
                                 groups + (f'<details class="ap-unread"><summary><span class="ap-gt">Saves that can\'t be read, '
                                           f'so they aren\'t judged</span> <span class="count">{len(unread)}</span></summary>'
                                           f'<div class="sf-list">{unread_html}</div></details>' if unread else "")))
@@ -492,8 +519,9 @@ def render(snap: dict) -> tuple[str, dict]:
     doc = (f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            f'<title>Work queue</title><style>{CSS}</style><body><div class="section">'
            f'<div class="sf-head"><h2>Work queue</h2><p class="meta">Last refreshed <span id="built" data-iso="{e(snap.get("built_iso", ""))}">{e(snap["built"])}</span> from your linked sources. '
-           + ("Rules sort every row, and a model explains each open row and picks where to start. Nothing is sent "
-              "without you.</p>" if tri else "Rules sort every row; nothing is sent without you.</p>") +
+           + ("Rules sort every row, and a model explains each open row and picks where to start. A quiet Slack save "
+              "is offered to clear only when the model finds proof. Nothing is sent without you.</p>" if tri else
+              "Rules sort every row, and quiet Slack saves wait for the model's check. Nothing is sent without you.</p>") +
            '<button class="btn" id="refresh" onclick="refreshNow()">Refresh</button><span class="meta" id="refresh-msg"></span><p class="meta" id="held-msg"></p>' + (PAGE_FB if pro else "") + '</div>'
            f'<ul class="sources">{status}</ul>{tabs_html}{SEARCH}{"".join(sections)}{bar}'
            f'</div><script>const MAILDATA={maildata};</script><script>{JS}</script></body></html>')
@@ -557,7 +585,7 @@ body{font:13px/1.55 var(--sans);padding:28px 32px 48px;-webkit-font-smoothing:an
 #calendar{--acc:var(--c-start)}#email{--acc:var(--c-outlook)}[id^="gmail-"]{--acc:var(--c-gmail)}#slack-saves{--acc:var(--c-slack)}#unsubscribe{--acc:var(--c-unsub)}
 .ap-group{border-top:1px solid var(--line);padding:6px 0}
 .ap-group summary{cursor:pointer;display:flex;align-items:center;gap:8px;font:600 13px/1.4 var(--sans);color:var(--text-2);padding:4px 0}
-.ap-group summary .ap-all{margin-left:auto}.ap-group .meta{margin:2px 0 8px}
+.ap-group .meta{margin:2px 0 8px}
 .ap-row{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-top:1px solid var(--line)}.ap-row:first-child{border-top:0}
 .ap-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}.ap-text a{text-decoration:none}
 .ap-why{color:var(--text-2);font-size:12px}.ap-why b{color:var(--acc,var(--text));font-weight:600}.ap-ev{color:var(--muted);font-size:12px;font-style:italic;overflow-wrap:anywhere}
@@ -609,8 +637,8 @@ background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;bo
 .pr-row{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border-top:1px solid var(--line)}.pr-row:first-child{border-top:0}.pr-row>a{text-decoration:none}
 .pr-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pr-pill{font:600 10px/1 var(--mono);padding:3px 6px;border-radius:4px}
 .pr-pill.amber{color:var(--amber);background:var(--amber-bg)}
-.ap-unread{border-top:1px solid var(--line);padding:6px 0}.ap-unread summary{cursor:pointer;font:600 13px/1.4 var(--sans);color:var(--text-2);padding:4px 0}
-.ap-urow{padding:6px 14px;border-top:1px solid var(--line)}.ap-urow a{color:var(--blue);text-decoration:none}
+.ap-unread,.ap-held{border-top:1px solid var(--line);padding:6px 0}.ap-unread summary,.ap-held summary{cursor:pointer;font:600 13px/1.4 var(--sans);color:var(--text-2);padding:4px 0}
+.ap-urow{padding:6px 14px;border-top:1px solid var(--line)}.ap-hrow{display:flex;padding:10px 14px;border-top:1px solid var(--line)}.ap-urow a{color:var(--blue);text-decoration:none}
 .disp{font:600 10px/1 var(--mono);border-radius:4px;padding:2px 6px;margin-right:6px;white-space:nowrap}
 .d-you{color:var(--green);background:var(--green-bg)}.d-agent{color:var(--blue);background:var(--blue-bg)}
 .d-handoff{color:var(--purple);background:var(--purple-bg)}.d-drop{color:var(--red);background:var(--red-bg)}
@@ -803,7 +831,6 @@ function renderMq(MS){const q=$('mq-q');if(!q)return;q.textContent=MS.q||'Approv
  $('mq-note').textContent=MS.q?('Finds the '+MS.n+' emails you approved and nothing else in your inbox as last read. Newer mail from the same sender or with the same subject matches too, so check the results before you delete.'+(MS.manual.length?' '+MS.manual.length+' approved emails share a sender and subject with ones you kept, so delete those by hand.':'')):''}
 function copySearch(b){navigator.clipboard.writeText($('mq-q').textContent).then(()=>b.textContent='Copied')}
 function copyDraft(b){navigator.clipboard.writeText(b.previousElementSibling.value).then(()=>{b.textContent='Copied';fbDraft(b)})}
-function apCounts(){document.querySelectorAll('.ap-group').forEach(g=>{const left=g.querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone):not(.q-miss)').length;const b=g.querySelector('.ap-all');b.textContent=left?'Approve all '+left:'All decided';b.disabled=!left});}
 function renderAp(){let approved=0;const MS=mailSearch();
  document.querySelectorAll('.ap-row').forEach(r=>{const k=r.dataset.key,d=(ST.decisions[k]||{}).decision,a=ST.applied[k]||{},kind=r.dataset.kind;
   const done=a.status==='done',settled=done||a.status==='gone';r.classList.toggle('applied',settled);r.classList.toggle('approved',d==='approve'&&!settled);r.classList.toggle('kept',d==='keep');r.classList.toggle('failed',a.status==='error');
@@ -814,7 +841,6 @@ function renderAp(){let approved=0;const MS=mailSearch();
   else if(d==='keep')s='Kept';else if(d==='undo')s=kind==='gmail'?'Will restore':'Will reopen';
   r.querySelector('.ap-status').textContent=s;if(d==='approve'&&!settled&&kind!=='mail'&&!GONE.has(k))approved++});
  renderMq(MS);
- apCounts();
  const undo=Object.entries(ST.decisions).filter(([k,v])=>v.decision==='undo'&&(ST.applied[k]||{}).status==='done').length,run=!!ST.status.running,bar=$('ap-apply');
  if(!bar)return;$('ap-count').textContent=API?(approved+' approved'+(undo?', '+undo+' to reopen':'')):'Approvals need the Work queue server';
  bar.disabled=!API||run||!(approved+undo);bar.textContent=run?'Working…':'Apply approvals';
@@ -858,7 +884,6 @@ function reloadIfIdle(){if(Object.keys(WHY).length)return toast('The refresh fin
  if(asked.some(u=>u.tell&&(u.words||'').trim()))return toast('The refresh finished. Send or cancel what you are telling Assistant, then reload to see the new rows.');
  location.reload()}
 async function decide(keys,decision){try{ST.decisions=(await api('/api/decide',{method:'POST',body:JSON.stringify({keys,decision})})).decisions;renderAp();flushLost()}catch(e){$('ap-msg').textContent='Not saved: '+e.message}}
-function approveGroup(b){const keys=[...b.closest('.ap-group').querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone):not(.q-miss)')].map(r=>r.dataset.key);decide(keys,'approve')}
 async function applyNow(){try{await api('/api/apply',{method:'POST',body:'{}'});ST.status={running:true};renderAp();setTimeout(refresh,1500)}catch(e){$('ap-msg').textContent='Not started: '+e.message}}
 async function refreshNow(){try{await api('/api/refresh',{method:'POST',body:'{}'});ST.refresh={running:true};renderRefresh();polling=true;setTimeout(refresh,2500)}catch(e){$('refresh-msg').textContent='Not started: '+e.message}}
 const FB=!!document.querySelector('.fb[data-fk="page"]'),FBX=new Map(),FBR={row:[['not_important','Not important'],['wrong_order','Wrong order'],['not_mine','Not mine'],['already_done','Already done']],
@@ -995,7 +1020,7 @@ function steps(q){const ol=document.createElement('ol'),d=new Date(q.started),kn
   if(i===2&&pr){const a=document.createElement('a');a.href=q.pr;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;li.append(a)}
   else li.textContent=label;ol.append(li)});
  return ol}
-const Q_ITEMS='.start-list > li, .ready-list > li, .ready-cleared > li, .sf-row, .pr-row, .ap-row, .ap-urow, .ag-row',Q_HIT=Q_ITEMS.split(', ').map(x=>x+':not(.q-miss)').join(', ');
+const Q_ITEMS='.start-list > li, .ready-list > li, .ready-cleared > li, .sf-row, .pr-row, .ap-row, .ap-hrow, .ap-urow, .ag-row',Q_HIT=Q_ITEMS.split(', ').map(x=>x+':not(.q-miss)').join(', ');
 function searchText(el){const c=el.cloneNode(true);c.querySelectorAll('button, textarea, input, .compose, .task-progress, .fb, .fb-extra, .why-box, .ap-urow > a').forEach(x=>x.remove());return c.textContent.toLowerCase()}
 const hits=c=>[...c.querySelectorAll(Q_HIT)].some(el=>getComputedStyle(el).display!=='none');  // a snoozed or hidden match doesn't count
 function filterTab(v,typed){const q=v.trim().toLowerCase();
@@ -1004,7 +1029,7 @@ function filterTab(v,typed){const q=v.trim().toLowerCase();
  groups.forEach(c=>c.classList.toggle('q-miss',!!q&&!hit.has(c)));
  document.querySelectorAll('details').forEach(d=>{if(hit.has(d)){if(!('qWas' in d.dataset))d.dataset.qWas=d.open?'1':'';d.open=true}
   else if('qWas' in d.dataset){d.open=d.dataset.qWas==='1';delete d.dataset.qWas}});
- $('tab-search-empty').hidden=!q||[...document.querySelectorAll(Q_HIT)].some(el=>el.offsetParent!==null);agCount(typed);apCounts()}
+ $('tab-search-empty').hidden=!q||[...document.querySelectorAll(Q_HIT)].some(el=>el.offsetParent!==null);agCount(typed)}
 function clearSearch(){const s=$('tab-search');if(s&&s.value){s.value='';filterTab('',true)}}
 function tabSearchKey(ev){if(ev.key==='Escape'){clearSearch();ev.target.blur()}}
 document.addEventListener('keydown',ev=>{const s=$('tab-search');if(ev.key!=='/'||ev.metaKey||ev.ctrlKey||ev.altKey||!s)return;

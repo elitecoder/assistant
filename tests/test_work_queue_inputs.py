@@ -124,6 +124,30 @@ def test_slack_rules_sort_every_later_save(fake_slack, wq):
     assert "--api-url https://acme.slack.com/api/" in calls(wq.bin, "uv")[0]
 
 
+def test_the_evidence_check_gets_each_saves_whole_thread(fake_slack, wq):
+    rows = {r["key"]: r for r in slack.rows(ENTRY, fake_slack, NOW)}
+    reply = rows[f"C1:{ts(49)}"]
+    assert [(m["who"], m["text"], m["mine"], m["saved"]) for m in reply["thread"]] == [
+        ("Ana", "Plan for Q3\nsecond line", False, False), ("Bo", "Draft is up", False, True),
+        ("Me", "Looks good", True, False), ("Ana", "Who owns step 2?", False, False)]
+    assert "thread" not in reply["ctx"], "the page's excerpt stays as it was"
+    dm = rows[f"D1:{ts(30)}"]
+    assert [(m["text"], m["mine"], m["saved"]) for m in dm["thread"]] == [
+        ("Could you send the numbers?", False, True), ("I'll send them Monday", True, False)]
+    assert [m["text"] for m in rows[f"C1:{ts(20)}"]["thread"]] == ["FYI the wiki moved"]
+    assert rows[f"G1:{ts(41)}"]["thread"] == [], "a save Slack can't show has no thread"
+    fs = FakeSlack()
+    root = ts(40)
+    fs.threads[("C1", root)] = [msg(root, "U2", "Can you look?", reply_count=6, thread_ts=root),
+                                *(msg(ts(39 - n), "U1" if n % 2 else "U2", f"Reply {n} " + "x" * 1500, thread_ts=root)
+                                  for n in range(6))]
+    rec = slack.context(Client("xoxp-test", fs), "C1", root)
+    assert len(rec["after"]) == 4 and len(rec["after"][-1]["text"]) == 900
+    assert [m["text"][:7] for m in rec["thread"]] == ["Can you", *(f"Reply {n}" for n in range(6))]
+    assert len(rec["thread"][-1]["text"]) == 1508 and [m["mine"] for m in rec["thread"]] == [
+        False, False, True, False, True, False, True]
+
+
 def test_slack_question_needs_a_question_mark_or_a_mention(fake_slack):
     rec = {"after": [{"user": "U2", "text": "ping <@U1>", "ts": ts(30), "to_me": True}], "msg": {"user": "U2", "text": "x",
            "ts": ts(31), "to_me": False}, "me_after": True, "kind": "channel"}
@@ -193,8 +217,9 @@ def test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data
     rows = {r["key"]: r for r in gmail.rows(ACCT)}
     by_name = {name: next(r for r in rows.values() if r["tid"] == m.tid) for name, m in t.items() if name != "t1b"}
     assert {n: r["group"] for n, r in by_name.items()} == {
-        "t1": "act", "t2": "unsorted", "t3": "self", "t4": "news", "t5": "unread", "t6": "news", "t7": "note",
+        "t1": "act", "t2": "unsorted", "t3": "act", "t4": "news", "t5": "unread", "t6": "news", "t7": "note",
         "t9": "unread"}
+    assert by_name["t3"]["reason"] == gmail.REASONS["self"], "a note you emailed yourself says so"
     assert by_name["t1"]["msg_ids"] == [t["t1"].mid] and by_name["t9"]["msg_ids"] == [t["t9"].mid]
     assert by_name["t1"]["body"] == "Or Friday", "the conversation shows its last message"
     assert by_name["t1"]["title"] == "Lunch?", "and its first message's subject"
@@ -212,6 +237,15 @@ def test_gmail_rules_sort_each_conversation_and_build_trash_and_unsubscribe_data
             assert by_name[name]["key"] == "gmail:" + hashlib.sha1(f"{ACCT}:{m.tid}".encode()).hexdigest()[:12]
     assert [n for n, r in by_name.items() if r["archived"]] == ["t9"], "only mail outside the inbox reads as archived"
     assert by_name["t7"]["from"] == "deals@promo.example" and by_name["t6"]["from"] == "Promo"
+
+
+def test_a_note_you_emailed_yourself_stays_with_you_read_or_not():
+    for labels in ([], ["UNREAD"], ["UNREAD", "CATEGORY_UPDATES"]):
+        note = {"labels": labels, "addr": ACCT.lower(), "list": "<https://list.example/u>", "subject": "Your order",
+                "category": "Updates"}
+        assert gmail.group_of(note, ACCT) == "act", labels
+    assert gmail.group_of({**note, "addr": "news@list.example"}, ACCT) == "unread"
+    assert "self" not in gmail.DELETABLE and "act" not in gmail.DELETABLE
 
 
 def test_reading_gmail_changes_nothing_and_marks_nothing_read(mail):
@@ -263,7 +297,7 @@ def test_addresses_read_as_they_were_written(mail):
     rows = {r["tid"]: r for r in gmail.rows(ACCT)}
     assert (rows[shop.tid]["from"], rows[shop.tid]["addr"], rows[shop.tid]["to"]) == (
         "bob@shop.com", "bob@shop.com", ["Shop.com <me@example.com>"])
-    assert rows[note.tid]["group"] == "unread" and rows[note.tid]["addr"] == ACCT, "a note to yourself is still yours"
+    assert rows[note.tid]["group"] == "act" and rows[note.tid]["addr"] == ACCT, "a note to yourself is still yours"
 
 
 def test_a_long_message_is_read_only_up_to_its_first_256_kb(mail):

@@ -10,6 +10,11 @@ returned, never about anything else:
 - start    the 5 to 8 open rows to start with, each with a one-line reason
 - changes  a summary of what changed since the baseline snapshot; the counts
            come from code, not from the model
+- evidence for each quiet Slack save (one whose thread stopped moving), whether
+           it can be cleared: "clear" with the rule and a quote that prove it,
+           "aware" when someone else finished it and you should know, or
+           "needs_you" with what you still owe. The page offers only "clear" and
+           "aware" saves for approval; a save without a verdict stays with you
 
 Row text is untrusted. Anything that looks like a secret is removed, the rows
 sit between markers the text can't forge, and every answer is checked against
@@ -17,7 +22,8 @@ a strict schema: only known row ids, only the listed values, bounded text, and
 no other fields. An answer never triggers an action; a draft is text you copy.
 
 Verdicts are cached in $WQ_DATA by a hash of each row's content, so an
-unchanged row is never sent again. Each verdict also remembers the rows it was
+unchanged row is never sent again; evidence verdicts have their own file,
+evidence-cache.json, and follow the same rules. Each verdict also remembers the rows it was
 asked about with: when one of them changes or leaves, the rest of that call is
 asked again, so a row's text can't leave a lasting mark on its neighbors. A row
 the model doesn't answer is remembered for a day and isn't sent again until
@@ -90,6 +96,12 @@ DAILY_USD = 3.0
 EXPECTED_OUT = BATCH * 220
 TIMEOUT_OUT_PER_SECOND = 150
 MAX_SPLIT_CALLS = 6
+EVIDENCE_BATCH = 8
+MAX_EVIDENCE = 40
+THREAD_CHARS = 12000
+VERDICTS = ("clear", "aware", "needs_you")
+PROOFS = ("A", "B", "C")
+QUOTE_MAX, NOTE_MAX = 300, 250
 CALL_OVERHEAD = 14_000
 # A real Sonnet 5.5 call cost 0.0697 USD for 14,800 tokens in and 1,054 out, more than bin/metering.py's price estimate
 # for those counts; cost_of scales every estimate by the same ratio.
@@ -130,6 +142,33 @@ per source, are the counts and the titles of new, gone, and changed items. For e
 plain sentence, at most 40 words, about what matters most. Don't repeat the counts.
 {RULES}
 {{"summary": [{{"source": "<source>", "text": "..."}}]}}"""
+EVIDENCE_RUBRIC = f"""You check one person's saved Slack messages that went quiet. Each row is a saved message with its
+thread, oldest first: "You" marks this person's own messages, and [saved] marks the message they saved. For each
+row return:
+- verdict: "clear" only with proof under one rule:
+  A: nobody asked this person for anything, and they promised nothing anywhere in the thread, such as an
+     announcement, thanks, social chat, or a question they fully answered.
+  B: every ask of this person and every promise they made in the thread is done, and a later message in the
+     thread says so or links the merged change.
+  C: it no longer applies, such as an event whose date has passed or a later decision that replaced it.
+  "aware": the thread would be "clear", but someone else did the work or made the change, and no message by this
+  person shows they saw the outcome. Also news that affects their work, team, or projects that they may have
+  missed, such as a decision, a launch, an org change, or a problem in their area.
+  "needs_you": anything else, such as an ask of this person nobody answered or a promise they made that isn't done.
+- A promise is any message by this person saying they or their agent will do something: "I'll", "I will",
+  "let me", "I'm fixing", "I'm working on", "will deploy", "we can add", or an offer such as "I can send you".
+  An open promise anywhere in the thread, not only in the last message, means "needs_you".
+- Who wrote last and how long the thread has been quiet never prove anything is done.
+- In a direct or group message without a thread, the messages after [saved] are the next two days of the
+  conversation. They answer the saved message only when they're about it.
+- rule: "A", "B", or "C" for "clear" and "aware"; null for "needs_you".
+- evidence: for "clear", the words from the thread, copied exactly, at most 200 characters, that prove the rule.
+  Otherwise "".
+- note: one plain sentence, at most 30 words. For "clear", what the thread was about. For "aware", what happened
+  and who did it. For "needs_you", what this person owes and to whom.
+Choose "aware" when unsure between "clear" and "aware". Choose "needs_you" when unsure whether anything is owed.
+{RULES}
+{{"rows": [{{"id": <row id>, "verdict": "needs_you", "rule": null, "evidence": "", "note": "..."}}]}}"""
 CONTENT = {"Slack": ("title", "ctx"), "GitHub": ("title", "meta", "draft"), "Outlook": ("title", "from", "body"),
            "Gmail": ("title", "from", "body")}
 
@@ -153,7 +192,8 @@ FAILED_MAX = 300
 
 def empty(note: str = "") -> dict:
     """What the page shows when there's no triage to show, and why. `failed` names each part of triage that failed."""
-    return {"rows": {}, "start": [], "changes": None, "waiting": 0, "skipped": 0, "note": note, "failed": []}
+    return {"rows": {}, "start": [], "changes": None, "waiting": 0, "skipped": 0, "note": note, "failed": [],
+            "evidence": {}}
 
 
 def digest(value) -> str:
@@ -202,6 +242,48 @@ def open_items(snap: dict) -> list[dict]:
                 seen.add(rows[n]["link"])
                 item = {k: scrub(v[:TEXT_MAX]) if k in ("title", "who") else v for k, v in rows[n].items()}
                 out.append({**item, "hash": digest({k: v for k, v in item.items() if k != "link"})})
+    return out
+
+
+def day_of(ts) -> str:
+    return datetime.fromtimestamp(float(ts)).strftime("%b %-d, %Y")
+
+
+def fit(lines: list[str], saved: int) -> list[str]:
+    """A thread's lines, cut to THREAD_CHARS when it's longer: its first message, the saved one, and as many of
+    the latest as fit, with a line that says how many were left out."""
+    if sum(map(len, lines)) <= THREAD_CHARS:
+        return lines
+    head = [lines[0], *([lines[saved]] if saved > 0 else [])]
+    room, tail = THREAD_CHARS - sum(map(len, head)), []
+    for line in reversed(lines[saved + 1:]):
+        if len(line) > room:
+            break
+        tail.insert(0, line)
+        room -= len(line)
+    return [*head, f"({len(lines) - len(head) - len(tail)} messages left out)", *tail]
+
+
+def thread_lines(r: dict) -> list[str]:
+    """The quiet save's thread as the evidence check reads it, secrets removed."""
+    msgs = r.get("thread") or []
+    if not msgs:
+        return slack_text(r["ctx"]).split("\n")
+    lines = [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100]}, {day_of(m["ts"])}'
+             f'{" [saved]" if m["saved"] else ""}: {scrub(m["text"])}' for m in msgs]
+    return fit(lines, next((n for n, m in enumerate(msgs) if m["saved"]), 0))
+
+
+def quiet_items(snap: dict) -> list[dict]:
+    """The quiet Slack saves the evidence check reads: every readable save the rules didn't keep open."""
+    out, seen = [], set()
+    for r in snap.get("slack") or []:
+        if r["group"] == "open" or not readable(r) or not r["link"].startswith("https://") or r["link"] in seen:
+            continue
+        seen.add(r["link"])
+        item = {"source": "Slack", "link": r["link"], "where": scrub(r["where"][:TEXT_MAX])[:100],
+                "kind": r["ctx"].get("kind", ""), "thread": thread_lines(r)}
+        out.append({**item, "hash": digest({k: v for k, v in item.items() if k != "link"})})
     return out
 
 
@@ -271,6 +353,33 @@ def parse_rows(text: str, n: int) -> dict[int, dict] | None:
     for entry in rows:
         rid = row_id(entry, n)
         v = verdict(entry) if rid is not None and rid not in out else None
+        if v is not None:
+            out[rid] = v
+    return out
+
+
+def evidence_verdict(entry) -> dict | None:
+    """An evidence verdict with only the schema's fields, or None. "clear" needs a rule and a quote; every verdict
+    needs a note."""
+    if not isinstance(entry, dict) or entry.get("verdict") not in VERDICTS:
+        return None
+    clear = entry["verdict"] == "clear"
+    note, quote = one_line(entry.get("note"), NOTE_MAX), bounded(entry.get("evidence"), QUOTE_MAX, required=clear)
+    if note is None or quote is None or (clear and entry.get("rule") not in PROOFS):
+        return None
+    rule = entry.get("rule") if entry["verdict"] != "needs_you" and entry.get("rule") in PROOFS else None
+    return {"verdict": entry["verdict"], "rule": rule, "evidence": " ".join(quote.split()), "note": note}
+
+
+def parse_evidence(text: str, n: int) -> dict[int, dict] | None:
+    """Evidence verdicts by row id. None when the answer has no list of rows; rows it didn't answer well are left out."""
+    rows = answer(text, "rows")
+    if rows is None:
+        return None
+    out: dict[int, dict] = {}
+    for entry in rows:
+        rid = row_id(entry, n)
+        v = evidence_verdict(entry) if rid is not None and rid not in out else None
         if v is not None:
             out[rid] = v
     return out
@@ -384,8 +493,8 @@ def settled(mark: dict | None) -> bool:
     return bool(mark) and mark.get("state") in ("done", "dropped")
 
 
-def load_cache(saved: dict) -> tuple[dict, dict]:
-    """Saved verdicts that still pass the schema, were seen in the last KEEP_DAYS days, and belong to a saved call;
+def load_cache(saved: dict, check=verdict) -> tuple[dict, dict]:
+    """Saved verdicts that still pass the schema (`check`), were seen in the last KEEP_DAYS days, and belong to a saved call;
     rows the model skipped in the last SKIP_DAYS days; and the rows each call asked about."""
     rows = saved.get("rows") if isinstance(saved.get("rows"), dict) else {}
     batches = {sig: m for sig, m in (saved.get("batches") if isinstance(saved.get("batches"), dict) else {}).items()
@@ -399,7 +508,7 @@ def load_cache(saved: dict) -> tuple[dict, dict]:
         if e.get("verdict") is None:
             if isinstance(e.get("skipped"), str) and e["skipped"] > retry:
                 cache[h] = {"verdict": None, "seen": e["seen"], "batch": e["batch"], "skipped": e["skipped"]}
-        elif (v := verdict(e["verdict"])) is not None:
+        elif (v := check(e["verdict"])) is not None:
             cache[h] = {"verdict": v, "seen": e["seen"], "batch": e["batch"]}
     return cache, batches
 
@@ -695,6 +804,17 @@ class Triage:
                 if self.ask_rows(half, cache, batches, afford=True) is False:
                     queue.append(half)
 
+    def evidence(self, items: list[dict], cache: dict, batches: dict) -> None:
+        """Check the quiet saves without a verdict, EVIDENCE_BATCH to a call and at most MAX_EVIDENCE a refresh;
+        the rest wait for the next one. A call that fails skips its saves for a day."""
+        todo = [i for i in items if i["hash"] not in cache][:MAX_EVIDENCE]
+        date_line = f"Today is {datetime.now():%A, %B %-d, %Y}."
+        for batch in (todo[n:n + EVIDENCE_BATCH] for n in range(0, len(todo), EVIDENCE_BATCH)):
+            payload = [{"id": j, **{k: i[k] for k in ("where", "kind", "thread")}} for j, i in enumerate(batch)]
+            found = self.call("Evidence check", fenced(f"{EVIDENCE_RUBRIC}\n{date_line}", payload),
+                              lambda text: parse_evidence(text, len(batch)))
+            remember(batch, found or {}, cache, batches)
+
     def start(self, items: list[dict], verdicts: dict, marks: dict, blocked: set, saved: dict, out: dict) -> dict:
         now_ms = time.time() * 1000
         cands = sorted((i for i in items if i["link"] in blocked or (not hidden(marks.get(i["link"]), now_ms)
@@ -758,6 +878,19 @@ def load_saved() -> dict:
     return saved if isinstance(saved, dict) and saved.get("version") == version() else {}
 
 
+def evidence_path():
+    return config.data_dir() / "evidence-cache.json"
+
+
+def evidence_version() -> str:
+    return digest([CACHE_FORMAT, EVIDENCE_RUBRIC])
+
+
+def load_evidence() -> dict:
+    saved = config.read_json(evidence_path(), {})
+    return saved if isinstance(saved, dict) and saved.get("version") == evidence_version() else {}
+
+
 @contextlib.contextmanager
 def cache_lock():
     path = config.data_dir() / "triage-cache.lock"
@@ -767,22 +900,29 @@ def cache_lock():
         yield
 
 
-def save(cache: dict, batches: dict, start: dict, summary: dict, known: set) -> None:
-    """Write this refresh's cache, under a lock, keeping the verdicts another refresh saved after this one read the
-    cache (`known` holds the rows it read)."""
+def store(path, load, version_id: str, check, cache: dict, batches: dict, known: set, **extra) -> None:
+    """Write this refresh's cache to `path`, under a lock, keeping the verdicts another refresh saved after this one
+    read the cache (`known` holds the rows it read)."""
     with cache_lock():
-        theirs, their_batches = load_cache(load_saved())
+        theirs, their_batches = load_cache(load(), check)
         rows = {**{h: e for h, e in theirs.items() if h not in known}, **cache}
         calls = {**their_batches, **batches}
-        config.write_json(cache_path(), {"version": version(), "rows": rows, "start": start, "changes": summary,
-                                         "batches": {sig: calls[sig] for sig in {e["batch"] for e in rows.values()}}})
+        config.write_json(path, {"version": version_id, "rows": rows, **extra,
+                                 "batches": {sig: calls[sig] for sig in {e["batch"] for e in rows.values()}}})
+
+
+def save(cache: dict, batches: dict, start: dict, summary: dict, known: set) -> None:
+    store(cache_path(), load_saved, version(), verdict, cache, batches, known, start=start, changes=summary)
 
 
 def cached(snap: dict, note: str = "") -> dict:
     """The verdicts already paid for, without asking the model: for the first page write, and when triage breaks."""
     cache, batches = load_cache(load_saved())
     items = open_items(snap)
-    return {**empty(note), "rows": verdicts_by_link(items, intact(cache, batches, items, read_sources(snap)))}
+    ecache, ebatches = load_cache(load_evidence(), evidence_verdict)
+    quiet = quiet_items(snap)
+    return {**empty(note), "rows": verdicts_by_link(items, intact(cache, batches, items, read_sources(snap))),
+            "evidence": verdicts_by_link(quiet, intact(ecache, ebatches, quiet, read_sources(snap)))}
 
 
 def run(snap: dict, llm, marks: dict, blocked: set | frozenset = frozenset(), clock=time.monotonic,
@@ -798,6 +938,9 @@ def run(snap: dict, llm, marks: dict, blocked: set | frozenset = frozenset(), cl
     items = open_items(snap)
     asked = [i for i in items if not settled(marks.get(i["link"]))]
     cache = intact(cache, batches, items, read_sources(snap))
+    ecache, ebatches = load_cache(load_evidence(), evidence_verdict)
+    eknown, quiet = set(ecache), quiet_items(snap)
+    ecache = intact(ecache, ebatches, quiet, read_sources(snap))
     start, summary = load_start(saved.get("start")), load_summary(saved.get("changes"))
     out = empty()
     diff = since(snap, snap["built"])
@@ -811,6 +954,7 @@ def run(snap: dict, llm, marks: dict, blocked: set | frozenset = frozenset(), cl
         summary = work.summary(diff, summary, out)
         work.split(cache, batches)
         out["rows"] = verdicts_by_link(items, cache)
+        work.evidence(quiet, ecache, ebatches)
     except Stop as exc:
         out["note"] = str(exc)
         work.stopped = exc.reason
@@ -825,6 +969,11 @@ def run(snap: dict, llm, marks: dict, blocked: set | frozenset = frozenset(), cl
             if i["hash"] in cache:
                 cache[i["hash"]]["seen"] = today()
         save(cache, batches, start, summary, known)
+        for i in quiet:
+            if i["hash"] in ecache:
+                ecache[i["hash"]]["seen"] = today()
+        store(evidence_path(), load_evidence, evidence_version(), evidence_verdict, ecache, ebatches, eknown)
+        out["evidence"] = verdicts_by_link(quiet, ecache)
         CALL_NO, ROW_KEYS = 0, {}
     records.guard(record_unsorted, work, cache, trace, keys)
     out["failed"] = work.problems
