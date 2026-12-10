@@ -1960,6 +1960,10 @@ def test_a_long_thread_keeps_its_start_the_saved_message_and_the_latest_replies(
     assert sum(map(len, lines)) <= triage.THREAD_CHARS + len(lines[2])
     root_saved = triage.thread_lines(quiet_row("root", thread=[{**thread[0], "saved": True}, *thread[5:]]))
     assert root_saved[0].endswith("r" * 20) and "[saved]" in root_saved[0] and root_saved[1] == "(5 messages left out)"
+    early = [*thread[:4], *(said("Bo", f"More {n} " + "z" * 1900, T1) for n in range(5)), thread[4], said("Cy", "Thanks", T3)]
+    late_fits = triage.thread_lines(quiet_row("early", thread=early))
+    assert late_fits[1:] == [f"Ana, {on(T2)} [saved]: The ask", "(8 messages left out)", f"Cy, {on(T3)}: Thanks"], \
+        "every reply after the saved message is kept when they all fit"
     short = triage.thread_lines(quiet_row("short"))
     assert len(short) == 2 and "left out" not in " ".join(short)
 

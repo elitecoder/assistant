@@ -149,7 +149,8 @@ row return:
   A: nobody asked this person for anything, and they promised nothing anywhere in the thread, such as an
      announcement, thanks, social chat, or a question they fully answered.
   B: every ask of this person and every promise they made in the thread is done, and a later message in the
-     thread says so or links the merged change.
+     thread says so or links the merged change. The message must say the asked or promised thing itself is done;
+     related news, such as someone getting unblocked another way, isn't proof.
   C: it no longer applies, such as an event whose date has passed or a later decision that replaced it.
   "aware": the thread would be "clear", but someone else did the work or made the change, and no message by this
   person shows they saw the outcome. Also news that affects their work, team, or projects that they may have
