@@ -242,9 +242,10 @@ its error at the top of the page, and the other sources still render.
 - **Slack saves**: quiet Later saves, sorted by the model's evidence check.
   Only saves it found proof for can be approved: **Done, or nothing was
   asked**, with the rule and a quote from the thread, and **Worth knowing
-  first**, with what happened and who did it. **Still needs you** lists what
-  you owe in each thread it found open, and **Not checked yet** lists the saves
-  it hasn't read; neither has **Approve**. See
+  first**, with what happened, who did it, and a quote from the thread. **Still
+  needs you** lists what you owe in each thread it found open, and **Not
+  checked yet** lists the saves it hasn't read, including threads it can't
+  read in full; neither has **Approve**. See
   [The evidence check](#the-evidence-check).
 
 ### Tell Assistant what's wrong
@@ -533,26 +534,39 @@ makes no model call.
 
 Who spoke last and how long a thread has been quiet never prove a save is
 finished. In Pro mode, the model reads each quiet Slack save's whole thread,
-not the page's excerpt, and returns one verdict:
+not the page's excerpt, and returns one verdict. Each message shows who wrote
+it and the day; your own messages read **You**, and a message that mentions
+you by name is marked **[to you]**. An ask to a group, `@here`, or `@channel`
+that nobody answered counts as an ask of you.
 
 - **clear**, with the rule and the words from the thread that prove it: A,
   nobody asked you for anything and you promised nothing anywhere in the
   thread; B, every ask of you and every promise you made is done, and a later
   message says so or links the merged change; or C, it no longer applies.
 - **aware**: it would be clear, but someone else did the work or made the
-  change, and nothing shows you saw it.
+  change, and nothing shows you saw it; or it's news about your work that you
+  may have missed. It also needs a rule and a quote.
 - **needs_you**, with what you owe and to whom.
 
-A **clear** without a rule or a quote isn't proof, so the save stays under
-**Not checked yet**. A save without a verdict is never offered: the model
-hasn't read it yet, its call failed, or Pro mode is off. A refresh checks up to
-40 saves, 8 to a call, after the other triage calls; the rest wait for the next
-refresh. A call that fails skips its saves for a day. Verdicts are cached in
-`$WQ_DATA/evidence-cache.json` by a hash of the thread, so a save is checked
-again only when its thread changes. Each thread is cut to 12,000 characters
-when it's longer: its first message, the saved one, and as many of the latest
-as fit, with a line that says how many were left out. Secrets are removed
-first, as for every row.
+A **clear** or **aware** without a rule or a quote isn't proof, and neither is
+a quote that isn't in that save's own thread (spaces, letter case, and curly
+quote marks don't matter), so the save stays under **Not checked yet**. A save
+the answer names twice gets no verdict. A save without a verdict is never
+offered: the model hasn't read it yet, its call failed, or Pro mode is off.
+
+A thread the check can't read in full is never sent and stays under **Not
+checked yet**: Slack gave only part of it (more than 200 replies, or a direct
+message's next two days hold more than 20 messages), a message is longer than
+12,000 characters, or the whole thread is. Secrets are removed first, as for
+every row.
+
+A refresh checks up to 40 saves, 8 to a call, after the other triage calls;
+the rest wait for the next refresh. A call that fails skips its saves for a
+day, and so does an answer with usable verdicts for fewer than half of its
+saves. Verdicts are cached in `$WQ_DATA/evidence-cache.json` by a hash of the
+thread. A save is checked again when its thread changes, when another save
+checked in the same call changes or leaves (as for row triage, so one thread
+can't sway its neighbors for long), and when the check's instructions change.
 
 A refresh triages up to 120 new or changed rows, 30 to a call. The rest wait
 for the next refresh, and the Open list says how many. Verdicts are cached in
@@ -580,8 +594,9 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
   until what it would be asked about changes.
 - A model that refuses everything makes, in each refresh, at most 4 row calls
   (one per 30 rows it hasn't asked about yet), 6 split calls, and one **Start
-  here** call and one summary call when what they'd be asked about changed:
-  12 calls, about $1.60. A refresh with no new rows makes none. A day's total
+  here** call and one summary call when what they'd be asked about changed,
+  and at most 5 evidence calls of 8 saves each: 17 calls, about $2.30. A
+  refresh with no new rows or unchecked saves makes none. A day's total
   grows with the rows still waiting: 300 refused rows take 30 calls over the
   first 3 refreshes of a day. The Work queue's $3.00 daily budget caps any
   day.
@@ -627,13 +642,18 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
   only changes a pill and the order of the **Send to agents** tab, a sent row
   keeps the TODO's own safety rules, and once the swaying row changes or
   leaves, the rest of its call is asked again.
+- Quiet Slack saves go to the evidence check 8 at a time, and there a swayed
+  verdict can put **Approve** on a save. Each **clear** or **aware** must quote
+  its own thread, nothing is applied until you approve it and select **Apply
+  approvals**, and once the swaying save changes or leaves, the rest of its
+  call is checked again.
 
 ### When triage fails or stops
 
 Every call fails the same way. When a call times out, the model command fails,
 or the answer isn't in the expected format, the page shows **Part of triage
 didn't finish** on **Start here** and the Open list, naming the part (**Row
-triage**, **Start here**, or **Since last night**) and the reason, and the
+triage**, **Start here**, **Since last night**, or **Evidence check**) and the reason, and the
 other parts still run. A failed call is booked against the budgets at least at
 its reserved estimate. A call that ran out of time is booked as if it wrote
 150 output tokens a second for its whole time limit, at least the reserved

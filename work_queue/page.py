@@ -51,8 +51,8 @@ UNSORTED = ('<div class="sf-group"><h3>Not sorted yet</h3><p class="meta">The mo
 SLACK_GROUPS = [
     ("clear", "Done, or nothing was asked", "The check found proof for each one: the rule it meets, and the words "
      "from the thread that show it."),
-    ("aware", "Worth knowing first", "Someone else finished these, or something changed. Read what happened, then "
-     "approve the ones you've seen."),
+    ("aware", "Worth knowing first", "Someone else finished these, or something changed. Each has the words from the "
+     "thread that show it. Read what happened, then approve the ones you've seen."),
 ]
 PROOF = {"A": "Nobody asked you for anything, and you promised nothing.", "B": "The work is done.",
          "C": "It no longer applies."}
@@ -493,16 +493,17 @@ def render(snap: dict) -> tuple[str, dict]:
                              "Mark it done in Slack once it's handled.",
                              [held_row(r, "What you owe:", found[r["key"]]["note"])
                               for r in quiet if found[r["key"]].get("verdict") == "needs_you"])
-        groups += held_group("unchecked", "Not checked yet", "The check hasn't read these threads yet, so they stay "
-                             "with you. Each refresh checks more of them.",
+        groups += held_group("unchecked", "Not checked yet", "The check hasn't read these threads, so they stay with "
+                             "you. Each refresh reads more of them, but never a thread Slack gave only part of or one "
+                             "too long to read in full.",
                              [held_row(r, "Why the rules flagged it:", r["reason"]) for r in quiet if not found[r["key"]]])
         unread_html = "".join(f'<div class="ap-urow"><a href="{e(r["link"])}"{NEWTAB}>Open in Slack</a> '
                               f'<span class="meta">{e(r["where"])}</span></div>' for r in unread)
         closable = sum(map(len, by.values()))
         sections.append(section("slack-saves", "Slack saves ready to mark done",
-                                f"{closable} of your {len(slack_rows)} open Later saves can go. A model read each quiet "
-                                "save's whole thread and offers one only with proof. Approve, then select Apply "
-                                "approvals. Undo reopens it.",
+                                f"{closable} of your {len(slack_rows)} open Later saves can go. A model reads each quiet "
+                                "save's whole thread and offers one only when it quotes proof from that thread. Approve, "
+                                "then select Apply approvals. Undo reopens it.",
                                 groups + (f'<details class="ap-unread"><summary><span class="ap-gt">Saves that can\'t be read, '
                                           f'so they aren\'t judged</span> <span class="count">{len(unread)}</span></summary>'
                                           f'<div class="sf-list">{unread_html}</div></details>' if unread else "")))
@@ -588,7 +589,7 @@ body{font:13px/1.55 var(--sans);padding:28px 32px 48px;-webkit-font-smoothing:an
 .ap-group .meta{margin:2px 0 8px}
 .ap-row{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-top:1px solid var(--line)}.ap-row:first-child{border-top:0}
 .ap-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}.ap-text a{text-decoration:none}
-.ap-why{color:var(--text-2);font-size:12px}.ap-why b{color:var(--acc,var(--text));font-weight:600}.ap-ev{color:var(--muted);font-size:12px;font-style:italic;overflow-wrap:anywhere}
+.ap-why{color:var(--text-2);font-size:12px;overflow-wrap:anywhere}.ap-why b{color:var(--acc,var(--text));font-weight:600}.ap-ev{color:var(--muted);font-size:12px;font-style:italic;overflow-wrap:anywhere}
 .ap-status{font:600 10px/1.4 var(--mono)}.ap-btns{display:flex;gap:6px;flex:none}
 .ap-row .ap-undo,.ap-row .ap-clear{display:none}.ap-row.approved .ap-clear,.ap-row.kept .ap-clear{display:inline-block}
 .ap-row.approved{box-shadow:inset 3px 0 0 var(--green)}.ap-row.approved .ap-ok{background:var(--green-bg);color:var(--green)}

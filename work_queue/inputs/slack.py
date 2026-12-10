@@ -36,7 +36,7 @@ BUSY = ("The Slack browser session is busy with another job: a refresh, Apply, o
         "in a few minutes.")
 PROMISE = re.compile(r"\b(I'?ll|I will|let me|I'?m going to)\b", re.I)
 TWO_DAYS = 172800
-THREAD_TEXT = 2000
+THREAD_TEXT = 12000
 
 
 def client_url(entry: dict) -> str:
@@ -91,14 +91,21 @@ def shape(client: Client, m: dict, limit: int = 900) -> dict:
 
 
 def whole(client: Client, msgs: list[dict], ts: str) -> list[dict]:
-    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved."""
-    return [{**shape(client, m, THREAD_TEXT), "mine": m.get("user") == client.me, "saved": m["ts"] == ts} for m in msgs]
+    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved, and
+    `cut` one longer than THREAD_TEXT, which is cut."""
+    out = []
+    for m in msgs:
+        s = shape(client, m, THREAD_TEXT + 1)
+        out.append({**s, "text": s["text"][:THREAD_TEXT], "cut": len(s["text"]) > THREAD_TEXT,
+                    "mine": m.get("user") == client.me, "saved": m["ts"] == ts})
+    return out
 
 
 def context(client: Client, cid: str, ts: str) -> dict:
     ch = client.channel(cid)
     rec = {"where": ch["name"], "kind": ch["kind"]}
-    msgs = client.call("conversations.replies", {"channel": cid, "ts": ts, "limit": 200}).get("messages") or []
+    replies = client.call("conversations.replies", {"channel": cid, "ts": ts, "limit": 200})
+    msgs = replies.get("messages") or []
     if not msgs:
         msgs = client.call("conversations.history", {"channel": cid, "latest": ts, "inclusive": "true",
                                                      "limit": 1}).get("messages") or []
@@ -107,14 +114,17 @@ def context(client: Client, cid: str, ts: str) -> dict:
         return {**rec, "error": "Slack can't show this message anymore"}
     root = target.get("thread_ts") or ts
     if root != ts:
-        msgs = client.call("conversations.replies", {"channel": cid, "ts": root, "limit": 200}).get("messages") or msgs
+        replies = client.call("conversations.replies", {"channel": cid, "ts": root, "limit": 200})
+        msgs = replies.get("messages") or msgs
     threaded = root != ts or bool(target.get("reply_count"))
+    cut = threaded and bool(replies.get("has_more"))
     if threaded:
         after = [m for m in msgs if float(m["ts"]) > float(ts)]
     elif ch["kind"] in ("dm", "mpim"):
         window = client.call("conversations.history", {"channel": cid, "oldest": ts, "limit": 20,
                                                        "latest": f"{float(ts) + TWO_DAYS:.6f}"})
         after = sorted((m for m in window.get("messages") or [] if m["ts"] != ts), key=lambda m: float(m["ts"]))
+        cut = bool(window.get("has_more"))
     else:
         after = []
     before = [m for m in msgs if float(m["ts"]) < float(ts)] if threaded else []
@@ -122,7 +132,7 @@ def context(client: Client, cid: str, ts: str) -> dict:
             "root": shape(client, msgs[0]) if root != ts else None,
             "after": [shape(client, m) for m in after[-4:]], "after_n": len(after),
             "me_after": any(m.get("user") == client.me for m in after),
-            "thread": whole(client, [*before, target, *after], ts)}
+            "thread": whole(client, [*before, target, *after], ts), "thread_cut": cut}
 
 
 def classify(rec: dict, me: str, now: float, close_after_days: int) -> tuple[str, str]:
@@ -162,11 +172,12 @@ def rows(entry: dict, client: Client, now: float) -> list[dict]:
     for item in later(entry):
         cid, ts = item["item_id"], item["ts"]
         rec = context(client, cid, ts)
-        thread = rec.pop("thread", [])
+        thread, cut = rec.pop("thread", []), rec.pop("thread_cut", False)
         group, reason = classify(rec, client.me, now, int(entry.get("close_after_days") or 14))
         link = client.permalink(cid, ts, rec.get("thread_ts") or ts)
         row = {"key": f"{cid}:{ts}", "cid": cid, "ts": ts, "group": group, "reason": reason, "link": link,
-               "where": rec["where"], "ctx": rec, "thread": thread, "title": f"{rec['where']}: saved message"}
+               "where": rec["where"], "ctx": rec, "thread": thread, "thread_cut": cut,
+               "title": f"{rec['where']}: saved message"}
         if group != "unread":
             last = (rec["after"] or [rec["msg"]])[-1]
             topic = (rec["root"] or rec["msg"])["text"].split("\n")[0]

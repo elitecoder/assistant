@@ -4,8 +4,10 @@ A refresh reads every inbox conversation plus unread mail outside the inbox,
 and reuses a conversation from the last snapshot when its messages didn't
 change. Rules sort each conversation by Gmail's own labels and headers:
 
-- act       a person wrote to you in Primary, and it's unread or starred; or a
-            note you emailed yourself, read or not
+- act       a person wrote to you in Primary, and it's unread or starred; or
+            you sent the last message, such as a note you emailed yourself,
+            read or not. Your addresses are this account, your other linked
+            Gmail accounts, and their +tag forms (and dotted forms on gmail.com)
 - unsorted  other Primary mail from a person; it stays with you
 - news      a mailing list (it has a List-Unsubscribe header)
 - shop      an order, shipping, or receipt update
@@ -33,6 +35,7 @@ REASONS = {
     "act": "A person wrote to you, and you haven't opened it or you starred it.",
     "unsorted": "Mail from a person. It stays with you.",
     "self": "A note you emailed yourself. It stays with you until you act on it.",
+    "sent": "You wrote last in this conversation. It stays with you.",
     "news": "A mailing list or newsletter.",
     "shop": "An order, shipping, or receipt update. The store keeps your order history.",
     "note": "An automated notice or a promotion. Nothing to reply to.",
@@ -161,9 +164,24 @@ def fetch(account: str) -> list[dict]:
     return found
 
 
-def group_of(t: dict, account: str) -> str:
+def base(addr: str) -> str:
+    """An address as Gmail delivers it: lowercase, without a +tag, and without dots in a gmail.com name."""
+    name, _, domain = addr.lower().partition("@")
+    name = name.split("+")[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        name, domain = name.replace(".", ""), "gmail.com"
+    return f"{name}@{domain}"
+
+
+def yours(account: str) -> set[str]:
+    """Your addresses, as base() writes them: this account and your other linked Gmail accounts."""
+    linked = (config.load().get("gmail") or {}).get("accounts") or []
+    return {base(a) for a in [account, *linked]}
+
+
+def group_of(t: dict, mine: set[str]) -> str:
     unread, a = "UNREAD" in t["labels"], t["addr"]
-    if a == account.lower():
+    if base(a) in mine:
         return "act"
     if t["list"]:
         group = "news"
@@ -182,11 +200,14 @@ def day(ms) -> str:
 
 
 def rows(account: str) -> list[dict]:
-    out = []
+    out, mine = [], yours(account)
     for t in fetch(account):
-        group = group_of(t, account)
-        reason = (REASONS["self"] if t["addr"] == account.lower()
-                  else REASONS.get(group) or "You never opened it, and it doesn't need you.")
+        group = group_of(t, mine)
+        if base(t["addr"]) in mine:
+            to = {base(a) for a in re.findall(r"[\w.+'-]+@[\w.-]+", t["to"])}
+            reason = REASONS["self"] if to <= mine else REASONS["sent"]
+        else:
+            reason = REASONS.get(group) or "You never opened it, and it doesn't need you."
         place = "all" if t["archived"] else "inbox"
         out.append({
             "key": "gmail:" + hashlib.sha1(f"{account}:{t['tid']}".encode()).hexdigest()[:12], "account": account,

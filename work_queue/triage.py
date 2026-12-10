@@ -12,9 +12,12 @@ returned, never about anything else:
            come from code, not from the model
 - evidence for each quiet Slack save (one whose thread stopped moving), whether
            it can be cleared: "clear" with the rule and a quote that prove it,
-           "aware" when someone else finished it and you should know, or
-           "needs_you" with what you still owe. The page offers only "clear" and
-           "aware" saves for approval; a save without a verdict stays with you
+           "aware" when someone else finished it and you should know, also with
+           a rule and a quote, or "needs_you" with what you still owe. A quote
+           must appear in that save's own thread. The page offers only "clear"
+           and "aware" saves for approval; a save without a verdict stays with
+           you. A thread Slack gave only part of, or one longer than
+           THREAD_CHARS, isn't checked, so it stays with you too
 
 Row text is untrusted. Anything that looks like a secret is removed, the rows
 sit between markers the text can't forge, and every answer is checked against
@@ -102,6 +105,7 @@ THREAD_CHARS = 12000
 VERDICTS = ("clear", "aware", "needs_you")
 PROOFS = ("A", "B", "C")
 QUOTE_MAX, NOTE_MAX = 300, 250
+QUOTE_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
 CALL_OVERHEAD = 14_000
 # A real Sonnet 5.5 call cost 0.0697 USD for 14,800 tokens in and 1,054 out, more than bin/metering.py's price estimate
 # for those counts; cost_of scales every estimate by the same ratio.
@@ -143,8 +147,9 @@ plain sentence, at most 40 words, about what matters most. Don't repeat the coun
 {RULES}
 {{"summary": [{{"source": "<source>", "text": "..."}}]}}"""
 EVIDENCE_RUBRIC = f"""You check one person's saved Slack messages that went quiet. Each row is a saved message with its
-thread, oldest first: "You" marks this person's own messages, and [saved] marks the message they saved. For each
-row return:
+whole thread, oldest first. Each line starts with who wrote it and the day: "You" marks this person's own messages,
+[saved] the message they saved, and [to you] a message that mentions them by name. An ask in a [to you] message is an
+ask of this person, and so is an ask to @group, <!here>, or <!channel> that nobody answered. For each row return:
 - verdict: "clear" only with proof under one rule:
   A: nobody asked this person for anything, and they promised nothing anywhere in the thread, such as an
      announcement, thanks, social chat, or a question they fully answered.
@@ -162,9 +167,9 @@ row return:
 - Who wrote last and how long the thread has been quiet never prove anything is done.
 - In a direct or group message without a thread, the messages after [saved] are the next two days of the
   conversation. They answer the saved message only when they're about it.
-- rule: "A", "B", or "C" for "clear" and "aware"; null for "needs_you".
-- evidence: for "clear", the words from the thread, copied exactly, at most 200 characters, that prove the rule.
-  Otherwise "".
+- rule: "A", "B", or "C" for "clear" and "aware": the rule the thread meets; null for "needs_you".
+- evidence: for "clear" and "aware", words copied exactly from one message in this row's thread, at most 300
+  characters, that prove the rule. For "needs_you", "".
 - note: one plain sentence, at most 30 words. For "clear", what the thread was about. For "aware", what happened
   and who did it. For "needs_you", what this person owes and to whom.
 Choose "aware" when unsure between "clear" and "aware". Choose "needs_you" when unsure whether anything is owed.
@@ -250,40 +255,39 @@ def day_of(ts) -> str:
     return datetime.fromtimestamp(float(ts)).strftime("%b %-d, %Y")
 
 
-def fit(lines: list[str], saved: int) -> list[str]:
-    """A thread's lines, cut to THREAD_CHARS when it's longer: its first message, the saved one, and as many of
-    the latest as fit, with a line that says how many were left out."""
-    if sum(map(len, lines)) <= THREAD_CHARS:
-        return lines
-    head = [lines[0], *([lines[saved]] if saved > 0 else [])]
-    room, tail = THREAD_CHARS - sum(map(len, head)), []
-    for line in reversed(lines[saved + 1:]):
-        if len(line) > room:
-            break
-        tail.insert(0, line)
-        room -= len(line)
-    return [*head, f"({len(lines) - len(head) - len(tail)} messages left out)", *tail]
-
-
-def thread_lines(r: dict) -> list[str]:
-    """The quiet save's thread as the evidence check reads it, secrets removed."""
+def thread_lines(r: dict) -> list[str] | None:
+    """The quiet save's whole thread as the evidence check reads it, secrets removed. None when there's no thread,
+    Slack gave only part of it, a message was cut, or it's longer than THREAD_CHARS: it isn't checked."""
     msgs = r.get("thread") or []
-    if not msgs:
-        return slack_text(r["ctx"]).split("\n")
     lines = [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100]}, {day_of(m["ts"])}'
-             f'{" [saved]" if m["saved"] else ""}: {scrub(m["text"])}' for m in msgs]
-    return fit(lines, next((n for n, m in enumerate(msgs) if m["saved"]), 0))
+             f'{" [saved]" if m["saved"] else ""}{" [to you]" if m["to_me"] and not m["mine"] else ""}: '
+             f'{scrub(m["text"])}' for m in msgs]
+    whole = msgs and not r.get("thread_cut") and not any(m.get("cut") for m in msgs)
+    return lines if whole and sum(map(len, lines)) <= THREAD_CHARS else None
+
+
+def plain(text: str) -> str:
+    return " ".join(text.translate(QUOTE_MARKS).casefold().split())
+
+
+def quoted(v: dict, thread: list[str]) -> bool:
+    """Whether a verdict's quote is in the thread it was asked about, so a made-up quote, or another row's, proves
+    nothing. A "needs_you" verdict has no quote."""
+    return plain(v["evidence"]) in plain("\n".join(thread))
 
 
 def quiet_items(snap: dict) -> list[dict]:
-    """The quiet Slack saves the evidence check reads: every readable save the rules didn't keep open."""
+    """The quiet Slack saves the evidence check reads: every readable save the rules didn't keep open, with its whole
+    thread."""
     out, seen = [], set()
     for r in snap.get("slack") or []:
         if r["group"] == "open" or not readable(r) or not r["link"].startswith("https://") or r["link"] in seen:
             continue
         seen.add(r["link"])
+        if (thread := thread_lines(r)) is None:
+            continue
         item = {"source": "Slack", "link": r["link"], "where": scrub(r["where"][:TEXT_MAX])[:100],
-                "kind": r["ctx"].get("kind", ""), "thread": thread_lines(r)}
+                "kind": r["ctx"].get("kind", ""), "thread": thread}
         out.append({**item, "hash": digest({k: v for k, v in item.items() if k != "link"})})
     return out
 
@@ -360,30 +364,33 @@ def parse_rows(text: str, n: int) -> dict[int, dict] | None:
 
 
 def evidence_verdict(entry) -> dict | None:
-    """An evidence verdict with only the schema's fields, or None. "clear" needs a rule and a quote; every verdict
-    needs a note."""
+    """An evidence verdict with only the schema's fields, or None. "clear" and "aware" need a rule and a quote;
+    every verdict needs a note."""
     if not isinstance(entry, dict) or entry.get("verdict") not in VERDICTS:
         return None
-    clear = entry["verdict"] == "clear"
-    note, quote = one_line(entry.get("note"), NOTE_MAX), bounded(entry.get("evidence"), QUOTE_MAX, required=clear)
-    if note is None or quote is None or (clear and entry.get("rule") not in PROOFS):
+    proof = entry["verdict"] != "needs_you"
+    note, quote = one_line(entry.get("note"), NOTE_MAX), bounded(entry.get("evidence"), QUOTE_MAX, required=proof)
+    if note is None or quote is None or (proof and entry.get("rule") not in PROOFS):
         return None
-    rule = entry.get("rule") if entry["verdict"] != "needs_you" and entry.get("rule") in PROOFS else None
-    return {"verdict": entry["verdict"], "rule": rule, "evidence": " ".join(quote.split()), "note": note}
+    return {"verdict": entry["verdict"], "rule": entry["rule"] if proof else None,
+            "evidence": " ".join(quote.split()) if proof else "", "note": note}
 
 
 def parse_evidence(text: str, n: int) -> dict[int, dict] | None:
-    """Evidence verdicts by row id. None when the answer has no list of rows; rows it didn't answer well are left out."""
+    """Evidence verdicts by row id. None when the answer has no list of rows; rows it didn't answer well, or answered
+    more than once, are left out."""
     rows = answer(text, "rows")
     if rows is None:
         return None
-    out: dict[int, dict] = {}
-    for entry in rows:
-        rid = row_id(entry, n)
-        v = evidence_verdict(entry) if rid is not None and rid not in out else None
-        if v is not None:
-            out[rid] = v
-    return out
+    ids = [row_id(entry, n) for entry in rows]
+    return {rid: v for rid, entry in zip(ids, rows)
+            if rid is not None and ids.count(rid) == 1 and (v := evidence_verdict(entry)) is not None}
+
+
+def enough(found: dict | None, n: int) -> dict | None:
+    """An answer's verdicts, or None when the answer is about 2 or more rows and has usable verdicts for fewer than
+    half of them: it's in the wrong shape."""
+    return found if found is not None and (n == 1 or 2 * len(found) >= n) else None
 
 
 def parse_start(text: str, n: int) -> list[tuple[int, str]] | None:
@@ -773,8 +780,7 @@ class Triage:
             remember(batch, {}, cache, batches)
             return None
         def shaped(text):
-            found = parse_rows(text, len(batch))
-            return found if found is not None and (len(batch) == 1 or 2 * len(found) >= len(batch)) else None
+            return enough(parse_rows(text, len(batch)), len(batch))
         verdicts = self.call("Row triage", prompt, shaped)
         if verdicts is None:
             self.reasons.update({i["hash"]: (self.reason, CALL_NO) for i in batch})
@@ -807,13 +813,16 @@ class Triage:
 
     def evidence(self, items: list[dict], cache: dict, batches: dict) -> None:
         """Check the quiet saves without a verdict, EVIDENCE_BATCH to a call and at most MAX_EVIDENCE a refresh;
-        the rest wait for the next one. A call that fails skips its saves for a day."""
+        the rest wait for the next one. A verdict whose quote isn't in its own thread is left out. A call that fails
+        skips its saves for a day; so does an answer about 2 or more saves with usable verdicts for fewer than half."""
         todo = [i for i in items if i["hash"] not in cache][:MAX_EVIDENCE]
         date_line = f"Today is {datetime.now():%A, %B %-d, %Y}."
         for batch in (todo[n:n + EVIDENCE_BATCH] for n in range(0, len(todo), EVIDENCE_BATCH)):
+            def shaped(text, batch=batch):
+                found = parse_evidence(text, len(batch))
+                return enough(found and {j: v for j, v in found.items() if quoted(v, batch[j]["thread"])}, len(batch))
             payload = [{"id": j, **{k: i[k] for k in ("where", "kind", "thread")}} for j, i in enumerate(batch)]
-            found = self.call("Evidence check", fenced(f"{EVIDENCE_RUBRIC}\n{date_line}", payload),
-                              lambda text: parse_evidence(text, len(batch)))
+            found = self.call("Evidence check", fenced(f"{EVIDENCE_RUBRIC}\n{date_line}", payload), shaped)
             remember(batch, found or {}, cache, batches)
 
     def start(self, items: list[dict], verdicts: dict, marks: dict, blocked: set, saved: dict, out: dict) -> dict:

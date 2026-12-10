@@ -1537,6 +1537,33 @@ def press_slash(tab, **mods) -> None:
     tab.evaluate("m => document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true, ...m}))", mods)
 
 
+def test_a_long_model_note_wraps_on_a_phone_in_every_slack_saves_group(site, wq):
+    url = "https://example.atlassian.net/wiki/spaces/ENG/pages/123456789/" + "a-very-long-page-name-" * 6
+    cleared, owed = slack_row("s-long", "last", 2), slack_row("s-owe-long", "promise", 3)
+    evidence = {cleared["link"]: {**CLEARED, "note": "Ana posted " + url},
+                owed["link"]: {"verdict": "needs_you", "rule": None, "evidence": "", "note": "You owe Bo " + url}}
+    write_page({"built": "now", "slack": [cleared, owed, slack_row("s-wait", "stale", 4)],
+                "status": [{"name": "Slack", "state": "ok", "detail": "read 3 items"}],
+                "triage": {**triage.empty(), "evidence": evidence}})
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 900})
+        cov = Coverage(tab)
+        errors = []
+        tab.on("pageerror", lambda exc: errors.append(str(exc)))
+        tab.goto(site + "#slack-saves")
+        tab.wait_for_selector('#tabs .tab.on[data-t="slack-saves"]')
+        tab.evaluate("document.querySelectorAll('#slack-saves details').forEach(d => d.open = true)")
+        notes = tab.evaluate("[...document.querySelectorAll('#slack-saves .ap-why')].map(n => [n.closest('[data-key]')"
+                             ".dataset.key, n.scrollWidth <= n.clientWidth, n.getBoundingClientRect().right <= innerWidth])")
+        assert sorted(k for k, *_ in notes) == ["s-long", "s-owe-long", "s-wait"]
+        assert all(fits and inside for _, fits, inside in notes), notes
+        no_sideways_scroll(tab)
+        assert errors == []
+        cov.snap()
+        browser.close()
+
+
 def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a_tab_switch(site, wq):
     seed(wq)
     with sync_playwright() as pw:
@@ -1860,7 +1887,7 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         assert tab.locator(em("o-act3")).is_hidden() and tab.locator(em("o-del1")).is_hidden()
         assert tab.locator(f'.sf-row[data-mk="{mk("o-act3")}"]').get_attribute("class").count("is-hidden") == 1
 
-        # Approvals leave hidden email out.
+        # An approved email you hide drops out of the approval count and the Outlook search.
         tab.locator('#email .ap-group[data-group="mail-gh"] > summary').click()
         tab.locator(f"{em('o-del2')} .ap-ok").click()
         wait_text(tab, f"{em('o-del2')} .ap-status", "Approved: in your Outlook search")

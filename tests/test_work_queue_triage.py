@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from assistant import strategist
-from work_queue import config, page, refresh, triage
+from work_queue import config, page, refresh, traces, triage
 from work_queue_fakes import FENCE, VERDICT, Model, fake_claude, fake_tool, gh_pr, kind, payload, raises, spare_port, wq  # noqa: F401
 
 REAL_CALL = triage.call_model
@@ -1837,19 +1837,20 @@ def test_a_repeated_model_failure_never_holds_back_a_refresh_a_person_asked_for(
 
 T1, T2, T3 = "1795000000.000000", "1795090000.000000", "1795180000.000000"
 CLEAR = {"verdict": "clear", "rule": "B", "evidence": "Done, shipped it.", "note": "Ana asked for a deploy check."}
-AWARE = {"verdict": "aware", "rule": "B", "evidence": "", "note": "Bo shipped the fix."}
+AWARE = {"verdict": "aware", "rule": "A", "evidence": "The launch moved to Friday", "note": "Bo shipped the fix."}
 OWE = {"verdict": "needs_you", "rule": "A", "evidence": "", "note": "You owe Ana the numbers."}
 
 
-def said(who: str, text: str, ts: str, mine: bool = False, saved: bool = False) -> dict:
-    return {"who": who, "user": "U1" if mine else "U2", "ts": ts, "text": text, "to_me": False, "mine": mine,
-            "saved": saved}
+def said(who: str, text: str, ts: str, mine: bool = False, saved: bool = False, to_me: bool = False) -> dict:
+    return {"who": who, "user": "U1" if mine else "U2", "ts": ts, "text": text, "to_me": to_me, "mine": mine,
+            "saved": saved, "cut": False}
 
 
 def quiet_row(key: str, group: str = "last", thread: list | None = None) -> dict:
     thread = thread if thread is not None else [said("Ana", "Can you check the deploy?", T1, saved=True),
                                                 said("Me", "Done, shipped it.", T2, mine=True)]
-    return {**slack_row(key, group), "reason": "You had the last word. Quiet for 30 days.", "thread": thread}
+    return {**slack_row(key, group), "reason": "You had the last word. Quiet for 30 days.", "thread": thread,
+            "thread_cut": False}
 
 
 def answers(by_word: dict):
@@ -1870,17 +1871,23 @@ def test_a_quiet_save_is_offered_to_clear_only_with_proof(wq):
             quiet_row("owed", "promise", [said("Ana", "Could you send the numbers?", T1, saved=True),
                                           said("Me", "I'll send them Monday", T2, mine=True)]),
             quiet_row("unproved", "stale", [said("Ana", "Is the unproved thing done?", T1, saved=True)]),
+            quiet_row("madeup", "stale", [said("Ana", "Will you review the slides?", T1, saved=True)]),
+            quiet_row("noquote", "fyi", [said("Cy", "The offsite is noquote day", T1, saved=True)]),
             slack_row("recent", "open"), slack_row("gone", "unread", {"error": "x"})]
     no_quote = {"verdict": "clear", "rule": "A", "evidence": "", "note": "Looks done."}
-    model = Model(evidence=answers({"shipped": CLEAR, "launch": AWARE, "numbers": OWE, "unproved": no_quote}))
+    aware_no_quote = {**AWARE, "evidence": ""}
+    model = Model(evidence=answers({"shipped": CLEAR, "launch": AWARE, "numbers": OWE, "unproved": no_quote,
+                                    "slides": CLEAR, "noquote": aware_no_quote}))
     tri, html = triaged(snap(slack=rows), model)
     asked = [i for b in model.of("evidence") for i in b]
-    assert len(asked) == 4, "only quiet saves Slack can show are checked"
+    assert len(asked) == 6, "only quiet saves Slack can show are checked"
     assert asked[0]["thread"] == [f"Ana, {on(T1)} [saved]: Can you check the deploy?", f"You, {on(T2)}: Done, shipped it."]
     assert model.prompts[-1].startswith(triage.EVIDENCE_RUBRIC + f"\nToday is {datetime.now():%A, %B %-d, %Y}.")
     found = {r["key"]: tri["evidence"].get(r["link"]) for r in rows}
     assert found["done"] == CLEAR and found["news"] == AWARE and found["owed"] == {**OWE, "rule": None}
     assert found["unproved"] is None and found["recent"] is None, "a clear with no quote isn't proof"
+    assert found["madeup"] is None, "a quote that isn't in the save's own thread isn't proof"
+    assert found["noquote"] is None, "a save worth knowing needs a quote too"
     cands = page.render({**snap(slack=rows), "triage": tri})[1]
     assert sorted(cands) == ["done", "news"] and cands["done"]["link"] == rows[0]["link"]
     clear = html[html.index('data-group="clear"'):html.index('data-group="aware"')]
@@ -1888,13 +1895,50 @@ def test_a_quiet_save_is_offered_to_clear_only_with_proof(wq):
     assert "Evidence: Done, shipped it." in clear
     aware = html[html.index('data-group="aware"'):html.index('data-group="needs-you"')]
     assert 'data-key="news"' in aware and "<b>What happened:</b> Bo shipped the fix." in aware
+    assert "Evidence: The launch moved to Friday" in aware
     owed = html[html.index('data-group="needs-you"'):html.index('data-group="unchecked"')]
     assert '<div class="ap-hrow" data-key="owed">' in owed and "<b>What you owe:</b> You owe Ana the numbers." in owed
     assert "ap-ok" not in owed
     waiting = html[html.index('data-group="unchecked"'):html.index("Saves that can't be read")]
-    assert '<div class="ap-hrow" data-key="unproved">' in waiting and "Quiet for 30 days." in waiting
+    for key in ("unproved", "madeup", "noquote"):
+        assert f'<div class="ap-hrow" data-key="{key}">' in waiting
+    assert "Quiet for 30 days." in waiting
     assert "ap-ok" not in waiting and "Approve all" not in html
-    assert "2 of your 6 open Later saves can go." in html
+    assert "2 of your 8 open Later saves can go." in html
+
+
+def test_a_quote_counts_only_in_its_own_thread_however_its_spaces_and_quote_marks_are_typed(wq):
+    rows = [quiet_row("curly", thread=[said("Ana", "Can you check it?", T1, saved=True),
+                                       said("Bo", "It’s  done,\nmerged in #12", T2)]),
+            quiet_row("other", thread=[said("Ana", "Can you send the plan?", T1, saved=True)])]
+    curly = {"verdict": "clear", "rule": "B", "evidence": "it's done, MERGED in #12", "note": "Bo merged it."}
+    model = Model(evidence=answers({"check": curly, "plan": curly}))
+    tri = triage.run(snap(slack=rows), model, {})
+    assert tri["evidence"] == {rows[0]["link"]: curly}, "another save's quote proves nothing here"
+
+
+def test_an_answer_with_usable_verdicts_for_fewer_than_half_its_saves_fails(wq):
+    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n} about the slides", T1, saved=True)]) for n in range(3)]
+    rows[0]["thread"] = [said("Ana", "Ask 0. Done, shipped it.", T1, saved=True)]
+    model = Model(evidence=answers({"shipped": CLEAR, "slides": CLEAR}))
+    tri = triage.run(snap(slack=rows), model, {})
+    assert tri["evidence"] == {} and f"Evidence check: {triage.SHAPE}" in tri["failed"]
+
+
+def test_a_save_answered_twice_proves_nothing():
+    text = ('{"rows": [{"id": 0, "verdict": "needs_you", "note": "a"}, '
+            '{"id": 0, "verdict": "clear", "rule": "B", "evidence": "Done.", "note": "b"}, '
+            '{"id": 1, "verdict": "needs_you", "note": "c"}]}')
+    assert triage.parse_evidence(text, 2) == {1: {"verdict": "needs_you", "rule": None, "evidence": "", "note": "c"}}
+
+
+def test_a_message_that_mentions_you_is_marked_for_the_check(wq):
+    row = quiet_row("ask", "fyi", [said("Ana", "@Mukul Sharma @Bo can one of you sign off?", T1, saved=True, to_me=True),
+                                   said("Me", "On it", T2, mine=True, to_me=True)])
+    assert triage.thread_lines(row) == [f"Ana, {on(T1)} [saved] [to you]: @Mukul Sharma @Bo can one of you sign off?",
+                                        f"You, {on(T2)}: On it"]
+    assert "[to you] a message that mentions them by name" in triage.EVIDENCE_RUBRIC
+    assert "an ask to @group, <!here>, or <!channel> that nobody answered" in triage.EVIDENCE_RUBRIC
 
 
 def test_a_checked_save_is_checked_again_only_when_its_thread_changes(wq):
@@ -1907,6 +1951,36 @@ def test_a_checked_save_is_checked_again_only_when_its_thread_changes(wq):
     tri = triage.run(snap(slack=[moved]), model, {})
     assert len(model.of("evidence")) == 2 and tri["evidence"] == {row["link"]: CLEAR}
     assert triage.cached(snap(slack=[moved]))["evidence"] == {row["link"]: CLEAR}, "the first page write shows it"
+
+
+def test_when_a_checked_save_leaves_the_rest_of_its_call_is_checked_again(wq):
+    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n}. Done, shipped it.", T1, saved=True)]) for n in range(2)]
+    model = Model(evidence=answers({"shipped": CLEAR}))
+    triage.run(snap(slack=rows), model, {})
+    assert [len(b) for b in model.of("evidence")] == [2]
+    assert triage.cached(snap(slack=rows[1:]))["evidence"] == {}, "the first page write doesn't show a swayable verdict"
+    tri = triage.run(snap(slack=rows[1:]), model, {})
+    assert [len(b) for b in model.of("evidence")] == [2, 1] and tri["evidence"] == {rows[1]["link"]: CLEAR}
+
+
+def test_a_refresh_gives_rows_their_ids_before_the_model_is_asked(wq):
+    fake_tool(wq.bin, "gh", [("search prs", [gh_pr(7)])])
+    wq.sources({"github": {}})
+    seen = []
+
+    def model(prompt, timeout):
+        seen.append(traces.lookup(pr(7)["link"]))
+        return Model()(prompt, timeout)
+    refresh.run(model=model)
+    assert seen and all(seen), "a row you act on while triage runs already has its id"
+
+
+def test_a_save_the_check_offers_gets_its_row_id_in_the_same_refresh(wq, monkeypatch):
+    rows = [quiet_row("C1:1.1"), quiet_row("C1:2.1", thread=[said("Ana", "Could you send the numbers?", T1, saved=True)])]
+    monkeypatch.setattr(refresh, "read_sources", lambda *args: {"status": [], "slack": rows})
+    refresh.run(model=Model(evidence=answers({"shipped": CLEAR, "numbers": OWE})))
+    assert traces.lookup(rows[0]["key"]) and traces.lookup(rows[0]["link"]) == traces.lookup(rows[0]["key"])
+    assert traces.lookup(rows[1]["key"]) == "", "a save that stays with you can't be approved, so it needs no id"
 
 
 def test_a_failed_check_leaves_its_saves_with_you_and_tries_again_the_next_day(wq, monkeypatch):
@@ -1923,7 +1997,7 @@ def test_a_failed_check_leaves_its_saves_with_you_and_tries_again_the_next_day(w
 
 
 def test_each_refresh_checks_a_capped_number_of_saves_in_batches(wq):
-    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n}, shipped", T1, saved=True)])
+    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n}. Done, shipped it.", T1, saved=True)])
             for n in range(triage.MAX_EVIDENCE + 3)]
     model = Model(evidence=answers({"shipped": CLEAR}))
     tri = triage.run(snap(slack=rows), model, {})
@@ -1941,7 +2015,7 @@ def test_a_stop_during_the_check_keeps_the_verdicts_it_has(wq):
         if len(calls) > 1:
             raise triage.Stop("the Work queue's model budget of $3.00 a day is used up")
         return answers({"shipped": CLEAR})(items)
-    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n}, shipped", T1, saved=True)])
+    rows = [quiet_row(f"s{n}", thread=[said("Ana", f"Ask {n}. Done, shipped it.", T1, saved=True)])
             for n in range(triage.EVIDENCE_BATCH + 1)]
     tri = triage.run(snap(slack=rows), Model(evidence=stop_second), {})
     assert len(tri["evidence"]) == triage.EVIDENCE_BATCH and tri["note"].startswith("the Work queue's model budget")
@@ -1950,27 +2024,23 @@ def test_a_stop_during_the_check_keeps_the_verdicts_it_has(wq):
     assert [len(b) for b in model.of("evidence")] == [1] and len(tri["evidence"]) == len(rows)
 
 
-def test_a_long_thread_keeps_its_start_the_saved_message_and_the_latest_replies(wq):
-    thread = [said("Ana", "Root " + "r" * 1500, T1), *(said("Bo", f"Reply {n} " + "x" * 1900, T1) for n in range(3)),
-              said("Ana", "The ask", T2, saved=True), *(said("Cy", f"Late {n} " + "y" * 1900, T3) for n in range(10))]
-    lines = triage.thread_lines(quiet_row("long", thread=thread))
-    assert lines[0].startswith(f"Ana, {on(T1)}: Root ") and lines[1] == f"Ana, {on(T2)} [saved]: The ask"
-    assert lines[2] == "(8 messages left out)" and [line.split(": ")[1][:6] for line in lines[3:]] == [
-        f"Late {n}" for n in range(5, 10)]
-    assert sum(map(len, lines)) <= triage.THREAD_CHARS + len(lines[2])
-    root_saved = triage.thread_lines(quiet_row("root", thread=[{**thread[0], "saved": True}, *thread[5:]]))
-    assert root_saved[0].endswith("r" * 20) and "[saved]" in root_saved[0] and root_saved[1] == "(5 messages left out)"
-    early = [*thread[:4], *(said("Bo", f"More {n} " + "z" * 1900, T1) for n in range(5)), thread[4], said("Cy", "Thanks", T3)]
-    late_fits = triage.thread_lines(quiet_row("early", thread=early))
-    assert late_fits[1:] == [f"Ana, {on(T2)} [saved]: The ask", "(8 messages left out)", f"Cy, {on(T3)}: Thanks"], \
-        "every reply after the saved message is kept when they all fit"
-    short = triage.thread_lines(quiet_row("short"))
-    assert len(short) == 2 and "left out" not in " ".join(short)
-
-
-def test_a_save_without_its_whole_thread_is_checked_from_its_excerpt(wq):
-    row = {**slack_row("old", "last"), "thread": []}
-    assert triage.thread_lines(row) == ["Ana: Can you look?"]
+def test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you(wq):
+    fits = [said("Ana", "Root " + "r" * 5000, T1, saved=True), said("Bo", "x" * 5000, T2),
+            said("Me", "Done, shipped it.", T3, mine=True)]
+    long = [*fits, said("Cy", "y" * 3000, T3)]
+    rows = [quiet_row("fits", thread=fits), quiet_row("long", thread=long),
+            {**quiet_row("partial"), "thread_cut": True},
+            quiet_row("cut", thread=[{**said("Ana", "z" * 100, T1, saved=True), "cut": True}]),
+            quiet_row("none", thread=[])]
+    assert sum(map(len, triage.thread_lines(rows[0]))) <= triage.THREAD_CHARS
+    assert [triage.thread_lines(r) for r in rows[1:]] == [None] * 4
+    model = Model(evidence=answers({"shipped": CLEAR, "z": CLEAR}))
+    tri, html = triaged(snap(slack=rows), model)
+    assert [i["thread"][0][:12] for b in model.of("evidence") for i in b] == [f"Ana, {on(T1)}"[:12]]
+    assert tri["evidence"] == {rows[0]["link"]: CLEAR}
+    waiting = html[html.index('data-group="unchecked"'):]
+    assert all(f'<div class="ap-hrow" data-key="{k}">' in waiting for k in ("long", "partial", "cut", "none"))
+    assert "never a thread Slack gave only part of or one too long to read in full" in waiting
 
 
 def test_secrets_are_removed_from_a_thread_before_the_check_reads_it(wq):
@@ -1980,7 +2050,7 @@ def test_secrets_are_removed_from_a_thread_before_the_check_reads_it(wq):
     assert "ghp_" not in model.prompts[-1] and "[removed]" in model.prompts[-1]
 
 
-def test_evidence_saved_under_another_rubric_is_checked_again(wq):
+def test_evidence_saved_under_another_rubric_is_checked_again(wq, monkeypatch):
     model = Model(evidence=answers({"shipped": CLEAR}))
     row = quiet_row("done")
     triage.run(snap(slack=[row]), model, {})
@@ -1989,12 +2059,20 @@ def test_evidence_saved_under_another_rubric_is_checked_again(wq):
     config.write_json(triage.evidence_path(), {**saved, "version": "older"})
     triage.run(snap(slack=[row]), model, {})
     assert len(model.of("evidence")) == 2
+    triage.run(snap(slack=[row]), model, {})
+    assert len(model.of("evidence")) == 2
+    monkeypatch.setattr(triage, "EVIDENCE_RUBRIC", triage.EVIDENCE_RUBRIC + "\nA stricter rule.")
+    triage.run(snap(slack=[row]), model, {})
+    assert len(model.prompts) == 3 and model.prompts[-1].startswith(triage.EVIDENCE_RUBRIC), \
+        "a changed rubric checks every save again"
 
 
 @pytest.mark.parametrize("entry", [
     None, {"verdict": "maybe", "note": "x"}, {"verdict": "clear", "evidence": "Done.", "note": "x"},
     {"verdict": "clear", "rule": "D", "evidence": "Done.", "note": "x"}, {"verdict": "clear", "rule": "A", "evidence": "", "note": "x"},
     {"verdict": "clear", "rule": "A", "evidence": "q" * 301, "note": "x"}, {"verdict": "aware", "rule": "B", "evidence": ""},
+    {"verdict": "aware", "rule": "B", "evidence": "", "note": "x"}, {"verdict": "aware", "evidence": "Done.", "note": "x"},
+    {"verdict": "aware", "rule": "Z", "evidence": "Done.", "note": "x"},
     {"verdict": "needs_you", "note": "Two\nlines"}, {"verdict": "needs_you", "note": "n" * 251}])
 def test_an_evidence_verdict_outside_the_schema_is_dropped(entry):
     assert triage.evidence_verdict(entry) is None
@@ -2003,11 +2081,12 @@ def test_an_evidence_verdict_outside_the_schema_is_dropped(entry):
 def test_an_evidence_verdict_keeps_only_what_the_schema_allows():
     assert triage.evidence_verdict({"verdict": "needs_you", "rule": "A", "note": "You owe Ana.", "extra": 1}) == {
         "verdict": "needs_you", "rule": None, "evidence": "", "note": "You owe Ana."}
-    assert triage.evidence_verdict({"verdict": "aware", "rule": "Z", "note": "Bo   shipped it."}) == {
-        "verdict": "aware", "rule": None, "evidence": "", "note": "Bo shipped it."}
+    assert triage.evidence_verdict({"verdict": "needs_you", "evidence": "I'll do it", "note": "You owe Ana."}) == {
+        "verdict": "needs_you", "rule": None, "evidence": "", "note": "You owe Ana."}
+    assert triage.evidence_verdict({"verdict": "aware", "rule": "A", "evidence": "Bo  shipped", "note": "Bo   shipped it."}) == {
+        "verdict": "aware", "rule": "A", "evidence": "Bo shipped", "note": "Bo shipped it."}
     assert triage.evidence_verdict({"verdict": "clear", "rule": "C", "evidence": " The  offsite\nwas Nov 3. ", "note": "x"}) == {
         "verdict": "clear", "rule": "C", "evidence": "The offsite was Nov 3.", "note": "x"}
-    assert triage.parse_evidence('{"rows": [{"id": 0, "verdict": "aware", "note": "a"}, {"id": 0, "verdict": "clear"}, '
-                                 '{"id": 5, "verdict": "aware", "note": "b"}]}', 2) == {
-        0: {"verdict": "aware", "rule": None, "evidence": "", "note": "a"}}
+    assert triage.parse_evidence('{"rows": [{"id": 0, "verdict": "needs_you", "note": "a"}, {"id": 0, "verdict": "clear"}, '
+                                 '{"id": 5, "verdict": "needs_you", "note": "b"}]}', 2) == {}
     assert triage.parse_evidence("no answer", 1) is None
