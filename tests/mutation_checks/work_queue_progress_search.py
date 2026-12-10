@@ -243,7 +243,7 @@ CHECKS = (
         "work_queue/page.py",
         ".ap-row, .ap-hrow, .ap-urow, .ag-row'",
         ".ap-row, .ap-urow, .ag-row'",
-        "tests/test_work_queue_browser.py::test_the_page_shows_every_saved_state",
+        SEARCH,
     ),
     (
         "an unreadable save's Open in Slack link isn't searched",
