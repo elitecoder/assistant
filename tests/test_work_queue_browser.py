@@ -2,7 +2,7 @@
 
 Done marks live on the server, so they survive a fresh browser. Send to
 Assistant writes a TODO into a temporary store. Approving Gmail and applying
-moves it to Trash through a fake gog.
+moves it to Trash through a fake Gmail IMAP server.
 
 With $WQ_BROWSER_COVERAGE set to a file path, every page here records the V8
 coverage of the page's script (work_queue/page.py JS), and the module writes it
@@ -27,6 +27,7 @@ pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import Error, sync_playwright  # noqa: E402
 
 from assistant import pointers  # noqa: E402
+from fake_gmail import ACCT, ALL_MAIL, TRASH, hexid, mail, serve_with  # noqa: E402, F401
 from work_queue import config, page, refresh, server, triage  # noqa: E402
 from work_queue_fakes import (VERDICT, Model, calls, chromium_missing, fake_tool, first_line, gh_pr, raises,  # noqa: E402, F401
                               require_chromium, spare_port, wq)
@@ -45,7 +46,7 @@ SCRIPTS: list[dict] = []
 
 
 def snapshot() -> dict:
-    gmail_rows = [{**MAIL, "key": "gmail:1", "account": "me@example.com", "msg_ids": ["m1"], "group": "news",
+    gmail_rows = [{**MAIL, "key": "gmail:1", "account": "me@example.com", "msg_ids": [hexid("m1")], "group": "news",
                    "title": "Digest", "subject": "Digest", "reason": "A mailing list or newsletter.", "addr": "news@list.example",
                    "unsub_url": "", "link": "https://mail.google.com/mail/#inbox/t1"}]
     outlook_rows = [{**MAIL, "key": "mail:1", "group": "gh", "title": "PR merged", "subject": "PR merged", "reason": "GitHub.",
@@ -121,15 +122,15 @@ def pro_mode(wq) -> None:
 
 
 @pytest.fixture
-def served(wq, monkeypatch):
+def served(wq, mail, monkeypatch):
     require_chromium(monkeypatch)
     pro_mode(wq)
     write_page(snapshot())
-    fake_tool(wq.bin, "gog", [("gmail trash m1", {"ok": True}), ("gmail get m1", {"message": {"labelIds": ["TRASH"]}})])
+    mail.add(mid=hexid("m1"))
     port = spare_port()
     wq.sources({"port": port})
     env = {**os.environ, "PYTHONPATH": f"{REPO}{os.pathsep}{REPO / 'src'}"}
-    proc = subprocess.Popen([sys.executable, "-m", "work_queue.server"], cwd=REPO, env=env, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(serve_with(mail), cwd=REPO, env=env, stdout=subprocess.PIPE, text=True)
     assert first_line(proc).startswith("Serving the Work queue")
     yield f"http://127.0.0.1:{port}/"
     proc.terminate()
@@ -161,7 +162,7 @@ def text(tab, selector: str) -> str:
     return tab.locator(selector).first.text_content()
 
 
-def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail(served, wq):
+def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail(served, wq, mail):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         first = browser.new_page()
@@ -212,6 +213,7 @@ def test_marks_persist_send_to_agent_queues_a_first_pass_and_apply_trashes_gmail
         fresh.locator("#ap-apply").click()
         fresh.wait_for_function("document.querySelector('.ap-row[data-key=\"gmail:1\"] .ap-status').textContent"
                                 " === 'In Gmail Trash, verified'", timeout=15000)
+        assert [m.folder for m in mail.messages] == [TRASH]
 
         phone = browser.new_context(viewport={"width": 375, "height": 800}).new_page()
         phone.goto(served + "#all")
@@ -228,8 +230,10 @@ NOT_RECORDED = ("Assistant couldn't record this action, so it didn't run it. "
                 "Check that your disk isn't full, then try again")
 
 
-def held_page(wq, keys) -> None:
-    """Gmail rows that are in Trash, each with an undo approved."""
+def held_page(wq, keys, mail=None) -> None:
+    """Gmail rows that are in Trash, each with an undo approved, and their messages in the fake Gmail's Trash."""
+    for k in keys if mail else ():
+        mail.add(mid=hexid(f"id-{k}"), trash=True, inbox=False)
     write_page({"built": "now", "gmail": {"me@example.com": [gmail_row(k, "news") for k in keys]},
                 "status": [{"name": "Gmail", "state": "ok", "detail": f"read {len(keys)} items"}]})
     decided = "2026-11-02T10:00:00+00:00"
@@ -258,12 +262,11 @@ def test_an_undo_the_record_refuses_leaves_the_row_in_trash_says_why_and_can_be_
         browser.close()
 
 
-def test_two_rows_held_for_different_reasons_each_say_theirs_and_the_bar_gives_each_once(site, wq):
-    held_page(wq, ["g1", "g2", "g3"])
-    fake_tool(wq.bin, "gog", [("messages modify id-g2", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify id-g3", {"exit": 1, "stderr": "quota exceeded"}),
-                              ("messages modify", {"ok": True})])
-    server.effects.begin("gmail.untrash", {"account": "me@example.com", "msgs": ["id-g1"], "row": server.pointers.row_pointer("g1")},
+def test_two_rows_held_for_different_reasons_each_say_theirs_and_the_bar_gives_each_once(site, wq, mail):
+    held_page(wq, ["g1", "g2", "g3"], mail)
+    mail.messages[1].refuse = mail.messages[2].refuse = "quota exceeded"
+    server.effects.begin("gmail.untrash", {"account": "me@example.com", "msgs": [hexid("id-g1")],
+                                           "row": server.pointers.row_pointer("g1")},
                          {"kind": "decision", "ref": server.pointers.row_pointer("g1"), "at": "2026-11-02T10:00:00+00:00"})
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -398,9 +401,9 @@ def test_a_save_that_needs_a_sign_in_is_on_the_page_before_its_last_try(site, wq
         browser.close()
 
 
-def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(site, wq):
-    held_page(wq, ["g1"])
-    fake_tool(wq.bin, "gog", [("messages modify", {"exit": 1, "stderr": "quota exceeded"})])
+def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(site, wq, mail):
+    held_page(wq, ["g1"], mail)
+    mail.messages[0].refuse = "quota exceeded"
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         tab = browser.new_page()
@@ -411,9 +414,10 @@ def test_an_undo_gmail_refuses_stays_in_trash_and_the_next_apply_puts_it_back(si
         tab.wait_for_function("document.querySelector('.ap-row[data-key=\"g1\"] .ap-status').textContent.includes('quota exceeded')")
         assert status_of(tab, "g1").startswith(f"{IN_TRASH} · Undo not done: ")
         assert text(tab, "#ap-count") == "0 approved, 1 to reopen" and tab.locator("#ap-apply").is_enabled()
-        fake_tool(wq.bin, "gog", [("messages modify", {"ok": True}), ("gmail get", {"message": {"labelIds": ["INBOX"]}})])
+        mail.messages[0].refuse = ""
         tab.locator("#ap-apply").click()
         wait_text(tab, '.ap-row[data-key="g1"] .ap-status', "Back in your inbox")
+        assert mail.messages[0].folder == ALL_MAIL and "\\Inbox" in mail.messages[0].labels
         wait_text(tab, "#ap-msg", "Last run: 1 of 1 verified")
         cov.snap()
         browser.close()
@@ -494,13 +498,14 @@ def slack_row(key: str, group: str, n: int) -> dict:
                                          "after_n": 1}}
 
 
-def mail(key: str, group: str, addr: str, subject: str, **extra) -> dict:
+def outlook_mail(key: str, group: str, addr: str, subject: str, **extra) -> dict:
     return {**MAIL, "key": key, "group": group, "title": subject or "(no subject)", "subject": subject, "addr": addr,
             "reason": "Automated.", "link": f"https://outlook.office.com/{key}", **extra}
 
 
 def gmail_row(key: str, group: str, addr: str = "digest@list.example", unsub: str = "") -> dict:
-    return {**MAIL, "key": key, "account": "me@example.com", "msg_ids": [f"id-{key}"], "group": group, "title": f"Mail {key}",
+    return {**MAIL, "key": key, "account": "me@example.com", "msg_ids": [hexid(f"id-{key}")], "group": group,
+            "title": f"Mail {key}",
             "subject": f"Mail {key}", "reason": "A newsletter.", "addr": addr, "unsub_url": unsub,
             "link": f"https://mail.google.com/mail/#inbox/{key}"}
 
@@ -509,9 +514,9 @@ def rich_snapshot() -> dict:
     slack = [slack_row("s-open", "open", 1), slack_row("s-done-v", "last", 2), slack_row("s-done-nv", "last", 3),
              slack_row("s-undone", "moved", 4), slack_row("s-undo", "moved", 5), slack_row("s-gone", "last", 7),
              {**slack_row("s-unread", "unread", 6), "ctx": {"error": "gone"}}]
-    outlook = [mail("o-act", "act", "ana@example.com", "Can you review?"), mail("o-read", "read", "", ""),
-               mail("a1", "gh", "longsender@example.com", "Hi"), mail("b1", "bulk", "same@example.com", "Same"),
-               mail("b2", "bulk", "same@example.com", "Same")]
+    outlook = [outlook_mail("o-act", "act", "ana@example.com", "Can you review?"), outlook_mail("o-read", "read", "", ""),
+               outlook_mail("a1", "gh", "longsender@example.com", "Hi"), outlook_mail("b1", "bulk", "same@example.com", "Same"),
+               outlook_mail("b2", "bulk", "same@example.com", "Same")]
     gmail = [gmail_row("g-act", "act", "friend@example.com"), gmail_row("g-look", "unsorted", "friend@example.com")]
     gmail += [gmail_row(k, "news") for k in ("g-plain", "g-approve", "g-done-v", "g-done-nv", "g-err", "g-undone",
                                              "g-keep", "g-undo-done", "g-undo")]
@@ -776,6 +781,10 @@ def test_the_placeholder_page_runs_the_same_script(site, wq):
         tab.goto(site)
         wait_text(tab, "#refresh", "Refresh")
         assert "Nothing to show yet" in tab.content() and errors == []
+        tab.keyboard.press("/")
+        tab.evaluate("location.hash = '#elsewhere'")
+        tab.wait_for_timeout(100)
+        assert tab.locator("#tab-search").count() == 0 and errors == [], "no search box, and / or a new address does nothing"
         cov.snap()
         browser.close()
 
@@ -1088,7 +1097,7 @@ def test_a_missing_chromium_skips_the_browser_tests_instead_of_failing_them(tmp_
 
 def agents_snapshot() -> dict:
     slack = [{**slack_row("s-open", "open", 1), "title": "#general: Can you look?"}]
-    outlook = [mail("o-act", "act", "ana@example.com", "Can you review?")]
+    outlook = [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")]
     gmail = [gmail_row("g-act", "act", "friend@example.com")]
     verdicts = {pr(3)["link"]: AGENT, gmail[0]["link"]: AGENT, pr(1)["link"]: VERDICT}
     return {"built": "now", "github": [pr(n) for n in range(1, 5)], "slack": slack, "outlook": outlook,
@@ -1423,6 +1432,209 @@ def test_ready_for_you_sits_on_the_open_list_when_there_is_no_start_here(site, w
         browser.close()
 
 
+def working_steps(tab) -> list[list]:
+    """Each With agents row: its title, its current step, how many steps it passed, its PR link, and each step's tooltip."""
+    return tab.eval_on_selector_all("#working .working-list > li", """ls => ls.map(l => [
+        l.querySelector('.sf-title').textContent, l.querySelector('[aria-current=step]').textContent,
+        l.querySelectorAll('[aria-current=step]').length, l.querySelectorAll('.task-step.reached').length,
+        l.querySelector('.task-step a') ? [l.querySelector('.task-step a').href, l.querySelector('.task-step a').target] : null,
+        [...l.querySelectorAll('.task-step')].map(s => s.getAttribute('title'))])""")
+
+
+def test_with_agents_shows_each_sent_task_still_going_with_the_steps_assistant_recorded(site, wq, monkeypatch):
+    write_page({"built": "now", "github": [pr(n) for n in range(1, 9)], "status": []})
+    items = [
+        {"id": "td-301", "title": "Not started", "status": "open"},
+        {"id": "td-302", "title": "Started here", "status": "in-progress", "dispatchedAt": "2026-11-20T12:00:00Z",
+         "dispatchedWs": "workspace:7"},
+        {"id": "td-303", "title": "Has a PR", "status": "in-progress", "dispatchedAt": "2026-11-20T12:00:00Z",
+         "prUrl": "https://github.com/o/r/pull/30"},
+        {"id": "td-304", "title": "Workspace only", "status": "open", "dispatchedWs": "workspace:9",
+         "prUrl": "javascript:alert(1)"},
+        {"id": "td-305", "title": "Unreadable start", "status": "in-progress", "dispatchedAt": "soon"},
+        {"id": "td-306", "title": "Finished", "status": "done", "resultAt": "2026-11-20T10:00:00+00:00",
+         "detail": "x\n\nRESULT: Done it"},
+        {"id": "td-307", "title": "Stuck", "status": "blocked", "statusReason": "Need access"},
+        {"id": "td-308", "title": "Put off", "status": "deferred"}]
+    wq.todo.write_text(json.dumps({"items": items}))
+    config.write_json(wq.data / "queued.json", {pr(n)["key"]: {"id": f"td-30{n}", "at": "t"} for n in range(1, 9)})
+    asked = []
+    monkeypatch.setitem(server.ROUTES, "/api/focus", lambda body: asked.append(body) or (200, {"workspace": "workspace:7"}))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page(viewport={"width": 1280, "height": 900})
+        cov = Coverage(tab)
+        errors = []
+        tab.on("pageerror", lambda exc: errors.append(str(exc)))
+        tab.goto(site)
+        tab.wait_for_selector("#working", state="visible")
+        going = "That doesn’t show the session is still working."
+        queued, done = "Assistant starts it at its next check.", "The agent marks it done when it records its result."
+        rows = working_steps(tab)
+        assert [r[:4] for r in rows] == [
+            ["Unreadable start (td-305)", "Started", 1, 1], ["Workspace only (td-304)", "Started", 1, 1],
+            ["Has a PR (td-303)", "PR open", 1, 2], ["Started here (td-302)", "Started Nov 20", 1, 1],
+            ["Not started (td-301)", "Queued", 1, 0]], "newest first; done, blocked, and deferred work stays out"
+        assert [r[4] for r in rows] == [None, None, ["https://github.com/o/r/pull/30", "_blank"], None, None], \
+            "only a web address becomes a link"
+        tips = [r[5] for r in rows]
+        assert tips[0] == [queued, f"Assistant started it. {going}", None, done]
+        assert tips[1] == [queued, f"Assistant started it in workspace:9. {going}", None, done]
+        assert tips[2][1].startswith("Assistant started it Nov 20") and tips[2][1].endswith(f"M. {going}")
+        assert tips[2][2] == "https://github.com/o/r/pull/30"
+        assert tips[3][1].startswith("Assistant started it Nov 20") and tips[3][1].endswith(f" in workspace:7. {going}")
+        assert tips[4] == [queued, None, None, done]
+        assert tab.locator("#ready .ready-list > li").count() == 2 and tab.locator('#working li[data-id="td-306"]').count() == 0
+        assert [tab.locator(f'#working li[data-id="td-30{n}"]').get_by_role("button", name="Open workspace").count()
+                for n in (1, 2, 3, 4, 5)] == [0, 1, 0, 1, 0]
+        tab.locator('#working li[data-id="td-302"]').get_by_role("button", name="Open workspace").click()
+        wait_text(tab, ".toast", "Brought the workspace for td-302 to the front.")
+        assert asked == [{"id": "td-302"}]
+        working = "#working .working-list > li"
+        for words in ("queued", "pr open", "nov 20"):
+            tab.locator("#tab-search").fill(words)
+            assert shown(tab, working) == [], f"search skips the steps: {words}"
+        tab.locator("#tab-search").fill("has a pr")
+        assert shown(tab, working) == ["Has a PR (td-303)"]
+        tab.locator("#tab-search").fill("")
+
+        doc = json.loads(wq.todo.read_text())
+        doc["items"][0].update(status="done", resultAt="2026-11-20T13:00:00+00:00", detail="x\n\nRESULT: Finished it")
+        wq.todo.write_text(json.dumps(doc))
+        tab.evaluate("refresh()")
+        tab.wait_for_selector('#ready li[data-id="td-301"]')
+        assert tab.locator('#working li[data-id="td-301"]').count() == 0, "finished work moves to Ready for you"
+        for item in doc["items"]:
+            item["status"] = "done"
+        wq.todo.write_text(json.dumps(doc))
+        tab.evaluate("refresh()")
+        tab.wait_for_selector("#working", state="hidden")
+        tab.set_viewport_size({"width": 390, "height": 900})
+        no_sideways_scroll(tab)
+        assert errors == []
+        cov.snap()
+        browser.close()
+
+
+def shown(tab, selector: str) -> list[str]:
+    return tab.eval_on_selector_all(selector, "els => els.filter(e => e.offsetParent).map(e => e.querySelector('.sf-title').textContent)")
+
+
+def press_slash(tab, **mods) -> None:
+    tab.evaluate("m => document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true, ...m}))", mods)
+
+
+def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a_tab_switch(site, wq):
+    seed(wq)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page(viewport={"width": 1280, "height": 900})
+        cov = Coverage(tab)
+        errors = []
+        tab.on("pageerror", lambda exc: errors.append(str(exc)))
+        tab.goto(site + "#open-list")
+        tab.wait_for_selector("#tab-search", state="visible")
+        tab.wait_for_selector('#ready .ready-list li[data-id="td-101"]', state="attached")
+        focused = "document.activeElement.id"
+        for mod in ("metaKey", "ctrlKey", "altKey"):
+            press_slash(tab, **{mod: True})
+            assert tab.evaluate(focused) != "tab-search", mod
+        tab.keyboard.press("/")
+        assert tab.evaluate(focused) == "tab-search"
+        rows = "#open-list .sf-row"
+        everything = shown(tab, rows)
+        tab.keyboard.type("change 15")
+        assert shown(tab, rows) == ["o/r#15: Change 15"]
+        assert tab.locator("#open-list .sf-lane:visible").count() == 1, "a lane with no match hides"
+        assert tab.locator("#open-list #ready").is_hidden() and tab.locator("#tab-search-empty").is_hidden()
+        tab.fill("#tab-search", "td-101")
+        assert shown(tab, "#ready .ready-list > li") == [" (td-101)"]
+        tab.evaluate("refresh()")
+        tab.wait_for_timeout(300)
+        assert shown(tab, "#ready .ready-list > li") == [" (td-101)"], "a refresh redraws Ready for you and keeps the search"
+
+        tab.fill("#tab-search", "change 13")
+        assert tab.locator("#open-list .sf-lane:visible").count() == 0, "a lane whose only match is snoozed hides"
+        assert tab.locator("#tab-search-empty").is_visible()
+        tab.fill("#tab-search", "send to agent")
+        assert shown(tab, rows) == [] and tab.locator("#tab-search-empty").is_visible(), "button labels don't match"
+        assert text(tab, "#tab-search-empty") == "Nothing on this tab matches. Press Escape in the box to clear the search."
+        tab.press("#tab-search", "Escape")
+        assert tab.input_value("#tab-search") == "" and tab.evaluate(focused) != "tab-search"
+        assert shown(tab, rows) == everything and tab.locator("#tab-search-empty").is_hidden()
+        tab.focus("#tab-search")
+        tab.keyboard.type("a/b")
+        assert tab.input_value("#tab-search") == "a/b", "a slash typed in the box is a slash"
+
+        tab.locator('#tabs .tab[data-t="agents"]').click()
+        tab.wait_for_selector('#tabs .tab.on[data-t="agents"]')
+        tab.locator("#ag-all").check()
+        tab.evaluate("paint()")
+        assert tab.is_checked("#ag-all"), "a repaint without a new search keeps Select all ticked"
+        tab.locator("#ag-all").uncheck()
+        tab.locator(f'.ag-row[data-key="{pr(16)["key"]}"] .ag-pick').check()
+        assert text(tab, "#ag-go") == "Send 1 to agents"
+        tab.locator("#tab-search").fill("change 15")
+        assert text(tab, "#ag-go") == "Send 0 to agents", "a picked row the search hides isn't sent"
+        tab.locator("#ag-all").check()
+        assert text(tab, "#ag-go") == "Send 1 to agents", "Select all picks only the rows the search shows"
+        assert tab.evaluate("agPicks().map(r => r.dataset.key)") == [pr(15)["key"]]
+        tab.locator("#tab-search").fill("")
+        assert text(tab, "#ag-go") == "Send 1 to agents", "rows the search hid aren't left picked when it clears"
+        assert not tab.is_checked("#ag-all"), "a new search unticks Select all"
+        tab.locator("#tab-search").fill("change 15")
+        tab.locator("#ag-all").check()
+        tab.press("#tab-search", "Escape")
+        assert not tab.is_checked("#ag-all"), "Escape clears the search and unticks Select all"
+
+        tab.locator('#tabs .tab[data-t="mailbox"]').click()
+        tab.wait_for_selector('#tabs .tab.on[data-t="mailbox"]')
+        assert tab.input_value("#tab-search") == "", "switching tabs clears the search"
+        told = tab.evaluate("""() => { const r = [...document.querySelectorAll('#mailbox .pr-row, #mailbox .ap-row')]
+            .find(r => r.querySelector('.fb-extra')); const s = r.querySelector('.fb');
+            ST.feedback[s.dataset.fp] = {told: 'zebrafish notes', told_id: 'f1'}; fbPaint();
+            return r.querySelector('.fb-extra').textContent }""")
+        assert "zebrafish notes" in told
+        tab.locator("#tab-search").fill("zebrafish")
+        assert shown(tab, "#mailbox .pr-row, #mailbox .ap-row") == [], "what you told Assistant isn't searched"
+        tab.locator("#tab-search").fill("")
+        news = '#mailbox details[data-group="gmail-news"] .ap-all'
+        many = text(tab, news)
+        tab.evaluate("$('ap-msg').textContent = 'Not saved: 500'")
+        tab.locator("#tab-search").fill("g-plain")
+        assert text(tab, "#ap-msg") == "Not saved: 500", "a search keeps the Apply bar's message"
+        assert many != "Approve all 1" and text(tab, news) == "Approve all 1", "Approve all counts only the rows shown"
+        tab.locator(news).click()
+        assert wait_for(lambda: json.loads((wq.data / "decisions.json").read_text()).get("g-plain", {}).get("decision") == "approve")
+        decided = json.loads((wq.data / "decisions.json").read_text())
+        assert all(k not in decided for k in ("g-err", "g-undone")), "rows the search hid stay undecided"
+        tab.locator("#tab-search").fill("")
+        tab.dispatch_event("#tab-search", "input")
+        section = '#mailbox details[data-group="gmail-shop"]'
+        assert not tab.evaluate(f"document.querySelector('{section}').open"), "the seed's shopping group starts closed"
+        tab.locator("#tab-search").press_sequentially("g-shop")
+        assert tab.evaluate(f"(d => d.open && d.dataset.qWas === '')(document.querySelector('{section}'))"), \
+            "a closed section with a match opens"
+        assert shown(tab, "#mailbox .ap-row") == ["Mail g-shop"]
+        tab.press("#tab-search", "Escape")
+        assert tab.evaluate(f"(d => !d.open && !('qWas' in d.dataset))(document.querySelector('{section}'))"), \
+            "Escape puts it back the way it was"
+        tab.locator('#tabs .tab[data-t="slack-saves"]').click()
+        tab.wait_for_selector('#tabs .tab.on[data-t="slack-saves"]')
+        assert tab.locator(".ap-unread").is_visible()
+        tab.locator("#tab-search").fill("qqzzxx")
+        assert tab.locator(".ap-unread").is_hidden(), "a group with no match hides"
+        tab.locator("#tab-search").fill("#general")
+        assert tab.locator(".ap-unread .ap-urow").first.is_visible(), "a save that can't be read is found by where it is"
+        tab.locator("#tab-search").fill("open in slack")
+        assert tab.locator(".ap-unread").is_hidden(), "its Open in Slack link isn't searched"
+        tab.set_viewport_size({"width": 390, "height": 900})
+        no_sideways_scroll(tab)
+        assert errors == []
+        cov.snap()
+        browser.close()
+
+
 def cleared_seed(wq, ready_marks: dict) -> None:
     """Ready for you on the Open list: a done item still waiting, a blocked one with a note, and marked ones."""
     write_page({"built": "now", "github": [pr(n) for n in range(1, 7)], "status": []})
@@ -1517,8 +1729,8 @@ def email(key: str, group: str, account: str = "", **extra) -> dict:
     base = {**MAIL, "key": key, "group": group, "title": f"Mail {key}", "subject": f"Mail {key}", "reason": "A reason.",
             "addr": f"{key}@example.com", "link": f"https://outlook.office.com/{key}"}
     if account:
-        base.update(key=row_key(key), account=account, msg_ids=[f"id-{key}"], tid=f"t-{key}", unsub_url="", archived=False,
-                    link=f"https://mail.google.com/mail/#inbox/t-{key}")
+        base.update(key=row_key(key), account=account, msg_ids=[hexid(f"id-{key}")], tid=hexid(f"t-{key}"), unsub_url="",
+                    archived=False, link=f"https://mail.google.com/mail/#inbox/{hexid(f't-{key}')}")
     return {**base, **extra}
 
 
@@ -1595,7 +1807,17 @@ def test_the_email_tab_holds_outlook_each_gmail_account_and_unsubscribe_and_old_
         browser.close()
 
 
-def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals(site, wq):
+def gmail_mailbox(mail) -> dict:
+    """The fake Gmail's side of mailbox_snapshot: g-act unread in the inbox, g-news two messages, one unread, and
+    g-bad a conversation Gmail refuses to change. Returns the first message of each, by name."""
+    made = {"g-act": mail.add(tid=hexid("t-g-act")), "g-news": mail.add(tid=hexid("t-g-news")),
+            "g-bad": mail.add(tid=hexid("t-g-bad"), seen=True)}
+    mail.add(made["g-news"], seen=True)
+    made["g-bad"].refuse = "quota exceeded"
+    return made
+
+
+def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals(site, wq, mail):
     now_ms = int(time.time() * 1000)
     snap = mailbox_snapshot()
     wq.sources({"gmail": {"accounts": [ACCT_A, ACCT_B]}})
@@ -1605,12 +1827,7 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         "https://outlook.office.com/o-act3": {"state": "dropped", "until": 0},
         mk("o-act3"): {"state": "dropped", "until": 0},
         mk("g-news2"): {"state": "snoozed", "until": now_ms - 1000}})
-    fake_tool(wq.bin, "gog", [
-        ("thread modify t-g-bad", {"exit": 1, "stderr": "quota exceeded"}),
-        ("thread modify", {}),
-        ("thread get t-g-act", {"seq": [{"thread": {"messages": [{"id": "1", "labelIds": ["UNREAD"]}]}},
-                                        {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX", "UNREAD"]}]}}]}),
-        ("thread get t-g-news", {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX"]}, {"id": "2"}]}})])
+    made = gmail_mailbox(mail)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         tab = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -1657,7 +1874,8 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         assert tab.locator(f"{em('g-news')} .em-readbtn").is_hidden() and tab.locator(f"{em('g-news')} .pr-pill.amber").is_hidden()
         tab.locator(f"{em('g-bad')} .em-archive").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === \"Not done: Gmail didn't make "
-                              "the change: gog gmail thread failed: quota exceeded. Nothing changed on the page.\")")
+                              f"the change: Gmail refused changing INBOX for {ACCT_A}: quota exceeded. Nothing changed on "
+                              "the page.\")")
         assert tab.locator(em("g-bad")).is_visible() and tab.locator(f"{em('g-bad')} .em-archive").is_enabled()
 
         # Snooze, then Show hidden email lists every hidden email with why, and Undo brings it back.
@@ -1682,7 +1900,8 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         tab.locator(f"{em('g-act')} .em-undo").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === 'Moved back to your Gmail inbox.')")
         tab.wait_for_function("t => !document.querySelector(t).classList.contains('em-gone')", arg=em("g-act"))
-        assert calls(wq.bin, "gog")[-2] == f"gmail thread modify t-g-act --add INBOX -a {ACCT_A} -j"
+        assert mail.commands("STORE")[-1] == f'UID STORE {made["g-act"].uid} +X-GM-LABELS (\\Inbox)'
+        assert "\\Inbox" in made["g-act"].labels and "\\Seen" not in made["g-act"].flags
         tab.route("**/api/mark", lambda route: route.fulfill(status=500, body="nope"))
         tab.locator(f"{em('o-act')} .em-undo").click()
         tab.wait_for_function("[...document.querySelectorAll('.toast')].some(t => t.textContent === 'Not saved: 500')")
@@ -1839,7 +2058,7 @@ def fb_seed(wq) -> dict:
               "blocked": True},
              {"key": row, "title": "o/r#3: Change 3", "source": "GitHub", "effort": "Quick", "reason": "Go", "blocked": False}]
     write_page({"built": "now", "github": [pr(n) for n in range(1, 9)], "status": [],
-                "outlook": [mail("o-act", "act", "ana@example.com", "Can you review?")],
+                "outlook": [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")],
                 "gmail": {"me@example.com": [gmail_row("g-news", "news")]},
                 "triage": {"rows": {row: verdict}, "start": start, "changes": None, "waiting": 0, "skipped": 0, "note": "",
                            "failed": []}})
@@ -1867,6 +2086,13 @@ class Sel:
 
 def pressed(tab, thumb: str, on: bool = True) -> None:
     tab.wait_for_selector(f'{thumb}[aria-pressed="{str(on).lower()}"]')
+
+
+def press_nth(tab, n: int, on: bool) -> None:
+    """Click the nth row thumb and wait until its save lands, so the next click isn't dropped while it's busy."""
+    tab.locator(ROW_THUMBS).nth(n).click()
+    tab.wait_for_function("([s, n, v]) => document.querySelectorAll(s)[n].getAttribute('aria-pressed') === v",
+                          arg=[ROW_THUMBS, n, str(on).lower()])
 
 
 def labels(tab, selector: str) -> list[str]:
@@ -2162,14 +2388,14 @@ def test_the_reasons_open_next_to_their_thumb_at_the_top_the_middle_and_the_bott
         tab.goto(site + "#open-list")
         thumbs = tab.locator(ROW_THUMBS)
         thumbs.first.wait_for()
-        for i in (0, 8, 17, 19, 20, 23):
+        for i in (0, 8, 17, 19, 20, 22, 23):
             for where, scroll in OPEN_AT.items():
                 around = [j for j in (i - 1, i + 1) if 0 <= j < 24]
                 for j in around:  # the rows beside it have notes of their own
                     thumbs.nth(j).evaluate(OPEN_AT["middle"])
-                    thumbs.nth(j).click()
+                    press_nth(tab, j, True)
                 tab.locator(".sf-row").nth(i).evaluate(scroll)
-                thumbs.nth(i).click()
+                press_nth(tab, i, True)
                 tab.locator(".sf-row").nth(i).locator(":scope > .sf-main .fb-note button", has_text="Add a reason").click()
                 tab.wait_for_selector(".fb-pop:not([hidden])")
                 tab.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -2184,7 +2410,7 @@ def test_the_reasons_open_next_to_their_thumb_at_the_top_the_middle_and_the_bott
                 tab.keyboard.press("Escape")
                 for j in [i, *around]:
                     thumbs.nth(j).evaluate(OPEN_AT["middle"])
-                    thumbs.nth(j).click()
+                    press_nth(tab, j, False)
                 tab.wait_for_selector(".fb-note", state="detached")
         browser.close()
 
@@ -2322,6 +2548,7 @@ def test_every_kind_of_item_offers_its_own_choices_and_says_what_it_is(site, wq)
             tab.wait_for_function("([n, t]) => (document.querySelector(n) || {}).textContent?.startsWith('You said: ' + t + '. Add a reason')", arg=[note, plain])
             tab.locator(f"{note} button", has_text="Add a reason").click()
             assert labels(tab, f"{fb} .fb-pop button")[:-1] == choices and labels(tab, f"{fb} .fb-pop button")[-1] == "Skip", kind
+            assert tab.locator(".fb-pop:visible").count() == 1, f"{kind}: the choices open in one place only"
             tab.locator(f"{fb} .fb-pop button").nth(len(choices) - 1).click()
             tab.wait_for_selector(f"{fb} .fb-pop", state="hidden")
         got = {r["kind"]: r for r in fb_lines(wq) if r["signal"] == "thumbs_down" and r.get("amends")}
@@ -2643,14 +2870,10 @@ def test_a_row_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_i
         browser.close()
 
 
-def test_an_email_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_itself(site, wq):
+def test_an_email_action_whose_note_cant_be_saved_says_so_as_well_as_what_it_says_itself(site, wq, mail):
     write_page(mailbox_snapshot())
     wq.sources({"gmail": {"accounts": [ACCT_A, ACCT_B]}})
-    fake_tool(wq.bin, "gog", [
-        ("thread modify", {}),
-        ("thread get t-g-act", {"seq": [{"thread": {"messages": [{"id": "1", "labelIds": ["UNREAD"]}]}},
-                                        {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX", "UNREAD"]}]}}]}),
-        ("thread get t-g-news", {"thread": {"messages": [{"id": "1", "labelIds": ["INBOX"]}, {"id": "2"}]}})])
+    gmail_mailbox(mail)
     block_the_feedback_file(wq)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -2852,7 +3075,9 @@ def test_the_why_link_opens_only_on_a_click_and_shows_the_steps_in_order_with_th
         times = tab.locator(f"{box} .why-steps time").evaluate_all("els => els.map(e => e.textContent)")
         assert times[0] == "Today 11:06 am", times  # the reader's own clock, UTC here
         assert all(re.fullmatch(r"(Today|[A-Z][a-z]{2} \d{1,2},) \d{1,2}:\d{2} [ap]m", t) for t in times), times
-        assert any(t.startswith("Nov ") for t in times), "a step from another day names the day"
+        now = time.gmtime()  # the steps after the first are recorded on the real clock, a day other than the page's
+        day = f"{time.strftime('%b', now)} {now.tm_mday}, "
+        assert all(t.startswith(day) for t in times[1:]), ("a step from another day names the day", day, times)
         assert tab.locator(f"{box} .why-foot").inner_text() == (
             "This is everything Assistant has recorded about this item. The record stays on this Mac.")
         assert tab.locator(f"{box} p", has_text="Loading").count() == 0
@@ -2861,6 +3086,27 @@ def test_the_why_link_opens_only_on_a_click_and_shows_the_steps_in_order_with_th
             return [...row.children].map(c => c.className.split(' ')[0]).filter(c => ['sf-main', 'fb-extra', 'why-box', 'draft'].includes(c)); }""", box)
         assert order[:4] == ["sf-main", "fb-extra", "why-box", "draft"], order
         no_sideways_scroll(tab)
+        cov.snap()
+        browser.close()
+
+
+def test_escape_in_the_search_clears_it_and_leaves_an_open_why_block_open(site, wq):
+    keys = why_seed(wq)
+    link, box = why_link(keys["row"]), why_box(keys["row"])
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_context(viewport={"width": 1280, "height": 900}).new_page()
+        cov = Coverage(tab)
+        tab.goto(site + "#open-list")
+        tab.locator(link).click()
+        tab.wait_for_selector(f"{box} .why-steps li")
+        tab.locator("#tab-search").fill("change 3")
+        tab.press("#tab-search", "Escape")
+        assert tab.input_value("#tab-search") == ""
+        assert tab.locator(box).count() == 1, "the Why block stays open"
+        tab.focus("#tab-search")
+        tab.keyboard.press("Escape")
+        tab.wait_for_selector(box, state="detached")  # with nothing to clear, Escape closes the Why block
         cov.snap()
         browser.close()
 
@@ -2954,7 +3200,7 @@ def layout_seed(wq) -> dict:
     github = [pr(n) for n in range(1, 11)]
     github[7] = {**pr(8), "title": "o/r#8: " + "A long title that goes on and on about the change " * 2}
     write_page({"built": "now", "github": github, "status": [],
-                "outlook": [mail("o-act", "act", "ana@example.com", "Can you review?")],
+                "outlook": [outlook_mail("o-act", "act", "ana@example.com", "Can you review?")],
                 "gmail": {"me@example.com": [gmail_row("g-news", "news")]},
                 "triage": {"rows": {row: verdict, pr(9)["key"]: {**AGENT, "lane": "week"}}, "start": start, "changes": None,
                            "waiting": 0, "skipped": 0, "note": "", "failed": []}})

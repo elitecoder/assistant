@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from assistant import todostore
+from fake_gmail import ACCT, ALL_MAIL, TRASH, mail  # noqa: F401
 from work_queue import config, refresh, server, todo_result
 from work_queue.inputs import slack
 from work_queue_fakes import calls, fake_claude, fake_tool, first_line, gh_pr, old_python, wq  # noqa: F401
@@ -56,6 +57,8 @@ def test_a_hands_off_send_creates_an_auto_dispatch_todo_with_the_next_id_and_fin
     assert "Never send email, merge a PR, force-push, or delete data." in detail
     assert f"python3 {REPO / 'work_queue/todo_result.py'} td-051 \"<what you did, with links>\"" in detail
     assert f"{REPO / 'work_queue/todo_result.py'} td-051 --blocked" in detail
+    pr_cmd = f"As soon as you open a pull request, run: python3 {REPO / 'work_queue/todo_result.py'} td-051 --pr <its link> ."
+    assert pr_cmd in detail and detail.index(pr_cmd) < detail.index("When your part is done")
     assert "<td-id>" not in detail
     assert "first pass" not in detail and "leave those as drafts" not in detail
     queued = json.loads((wq.data / "queued.json").read_text())[ROW]
@@ -82,6 +85,8 @@ def test_a_send_is_a_first_pass_unless_it_says_hands_off(wq, body):
     assert "Automated Message" not in detail and "do not wait for review" not in detail and "hands-off" not in detail
     assert f"python3 {REPO / 'work_queue/todo_result.py'} td-051 \"<what you did, with links>\"" in detail
     assert f"{REPO / 'work_queue/todo_result.py'} td-051 --blocked" in detail
+    pr_cmd = f"As soon as you open a pull request, run: python3 {REPO / 'work_queue/todo_result.py'} td-051 --pr <its link> ."
+    assert pr_cmd in detail and detail.index(pr_cmd) < detail.index("When your part is done")
     code = fence_code(detail)
     assert detail.endswith(f"\n\n----- BEGIN UNTRUSTED ROW {code} -----\nTitle: Check the merge history\nDetail: Why it "
                            f"matters\nSource: https://x.slack.com/a\n----- END UNTRUSTED ROW {code} -----")
@@ -246,6 +251,31 @@ def test_todo_result_cli_closes_the_todo_and_rejects_bad_input(wq):
         todo_result.cli(["td-051", "  "])
     with pytest.raises(SystemExit, match="td-999 not found"):
         todo_result.cli(["td-999", "--blocked", "why"])
+
+
+def test_the_agent_records_its_pull_request_and_the_page_state_shows_it_without_closing_the_todo(wq):
+    server.queue_todo({"key": ROW, "title": "A"})
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    script = str(REPO / "work_queue/todo_result.py")
+    link = "https://github.com/o/r/pull/12"
+    assert server.state()["queued"][ROW]["pr"] == ""
+    ok = subprocess.run([sys.executable, script, "td-051", "--pr", link], capture_output=True, text=True, env=env)
+    assert ok.returncode == 0 and ok.stdout == "td-051: pull request recorded\n"
+    item = wq.items()[-1]
+    assert (item["prUrl"], item["status"], "\n\nRESULT:" in item["detail"]) == (link, "open", False)
+    assert server.state()["queued"][ROW] | {"finished": ""} == {
+        "id": "td-051", "title": "A", "status": "open", "result": "", "reason": "", "finished": "", "workspace": "",
+        "started": "", "pr": link}
+    for bad in (["td-051", "--pr", "github.com/o/r/pull/12"], ["td-051", "--pr", "https://x y"]):
+        with pytest.raises(SystemExit, match="not a link"):
+            todo_result.cli(bad)
+    with pytest.raises(SystemExit, match="td-999 not found"):
+        todo_result.cli(["td-999", "--pr", link])
+    with pytest.raises(SystemExit, match="usage: todo_result.py"):
+        todo_result.cli(["td-051", "--pr"])
+    assert wq.items()[-1]["prUrl"] == link and wq.items()[-1]["status"] == "open"
+    todo_result.main("td-051", f"Opened {link}")
+    assert wq.items()[-1]["prUrl"] == link, "finishing keeps the recorded pull request"
 
 
 # ─── marks ───────────────────────────────────────────────────────────────────
@@ -420,23 +450,18 @@ def closed_port() -> int:
         return s.getsockname()[1]
 
 
-def test_apply_trashes_gmail_unsubscribes_and_marks_slack_then_verifies(wq, unsub_site, monkeypatch):
+def test_apply_trashes_gmail_unsubscribes_and_marks_slack_then_verifies(wq, mail, unsub_site, monkeypatch):
     base, hits = unsub_site
     monkeypatch.setattr(server, "unsafe_target", lambda url: "")
-    fake_tool(wq.bin, "gog", [
-        ("gmail trash m1", {"ok": True}),
-        ("gmail trash bad", {"exit": 1, "stderr": "quota exceeded"}),
-        ("gmail messages modify m9", {"ok": True}),
-        ("gmail get m1", {"message": {"labelIds": ["TRASH"]}}),
-        ("gmail get m9", {"message": {"labelIds": ["INBOX"]}}),
-    ])
+    m1, bad, m9 = mail.add(), mail.add(), mail.add(trash=True, inbox=False)
+    bad.refuse = "[OVERQUOTA] quota exceeded"
     fake_tool(wq.bin, "uv", [("slack_browser.py apply", {"ok": True, "applied": {
         "s1": {"status": "done", "verified": True, "at": "now"}}})])
     wq.sources({"slack": {"team_id": "T1", "workspace_url": "https://x.slack.com"}})
     config.write_json(refresh.candidates_path(), {
-        "g1": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m1"]},
-        "g2": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["bad"]},
-        "g9": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m9"]},
+        "g1": {"kind": "gmail", "account": ACCT, "msg_ids": [m1.mid]},
+        "g2": {"kind": "gmail", "account": ACCT, "msg_ids": [bad.mid]},
+        "g9": {"kind": "gmail", "account": ACCT, "msg_ids": [m9.mid]},
         "u1": {"kind": "unsub", "url": base + "/ok"}, "u2": {"kind": "unsub", "url": base + "/no"},
         "u3": {"kind": "unsub", "url": f"http://127.0.0.1:{closed_port()}/x"}, "u4": {"kind": "unsub", "url": base + "/ok"},
         "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000002"}, "m1": {"kind": "mail"}, "kept": {"kind": "gmail"}})
@@ -449,6 +474,7 @@ def test_apply_trashes_gmail_unsubscribes_and_marks_slack_then_verifies(wq, unsu
     assert applied["g2"] == {"status": "error", "error": applied["g2"]["error"], "at": applied["g2"]["at"]}
     assert "quota exceeded" in applied["g2"]["error"]
     assert applied["g9"]["status"] == "undone" and applied["g9"]["verified"] is True
+    assert (m1.folder, bad.folder, m9.folder) == (TRASH, ALL_MAIL, ALL_MAIL) and "\\Inbox" in m9.labels
     assert applied["u1"]["verified"] is True and applied["u2"]["error"] == "The sender answered 500"
     assert applied["u3"]["status"] == "error" and applied["u4"]["error"] == "Unsubscribing can't be undone from here"
     assert applied["s1"]["verified"] is True and "m1" not in applied and "kept" not in applied
@@ -461,21 +487,17 @@ def test_apply_trashes_gmail_unsubscribes_and_marks_slack_then_verifies(wq, unsu
         (False, 3, 4, 1, 5, 4)
 
 
-def test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_reads_back(wq):
-    fake_tool(wq.bin, "gog", [
-        ("gmail trash m2", {"ok": True}),
-        ("gmail get m2", {"message": {"labelIds": ["INBOX"]}}),
-        ("gmail messages modify m4", {"ok": True}),
-        ("gmail get m4", {"message": {"labelIds": ["TRASH"]}}),
-    ])
+def test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_reads_back(wq, mail):
+    m1, m2, m3, m4 = mail.add(), mail.add(), mail.add(trash=True, inbox=False), mail.add(trash=True, inbox=False)
+    m2.stuck = m4.stuck = True
     fake_tool(wq.bin, "uv", [("slack_browser.py apply", {"ok": True, "applied": {
         "s2": {"status": "undone", "verified": True, "at": "now"}}})])
     wq.sources({"slack": {"team_id": "T1", "workspace_url": "https://x.slack.com"}})
     config.write_json(refresh.candidates_path(), {
-        "g1": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m1"]},
-        "g2": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m2"]},
-        "g3": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m3"]},
-        "g4": {"kind": "gmail", "account": "a@x.com", "msg_ids": ["m4"]},
+        "g1": {"kind": "gmail", "account": ACCT, "msg_ids": [m1.mid]},
+        "g2": {"kind": "gmail", "account": ACCT, "msg_ids": [m2.mid]},
+        "g3": {"kind": "gmail", "account": ACCT, "msg_ids": [m3.mid]},
+        "g4": {"kind": "gmail", "account": ACCT, "msg_ids": [m4.mid]},
         "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001"}, "s2": {"kind": "slack", "cid": "C0000000002", "ts": "1700000002.000002"}})
     config.write_json(wq.data / "decisions.json", {
         "g1": {"decision": "approve", "at": AT}, "g2": {"decision": "approve", "at": AT}, "g3": {"decision": "undo"},
@@ -487,7 +509,7 @@ def test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_rea
     applied = json.loads((wq.data / "applied.json").read_text())
     assert applied["g1"] == {"status": "done", "verified": True, "at": "before"}
     assert applied["g3"] == {"status": "undone", "at": "before"} and applied["s1"] == {"status": "done", "at": "before"}
-    assert not any(" m1 " in c + " " or " m3 " in c + " " for c in calls(wq.bin, "gog"))
+    assert not any(str(m.msgid) in c for m in (m1, m3) for c in mail.log), "rows already done aren't touched"
     assert (applied["g2"]["status"], applied["g2"]["verified"]) == ("done", False)
     assert (applied["g4"]["status"], applied["g4"]["verified"]) == ("undone", False)
     assert json.loads((wq.data / "apply-job.json").read_text()) == [{"key": "s2", "cid": "C0000000002", "ts": "1700000002.000002", "mark": "uncompleted"}]
@@ -500,12 +522,12 @@ def test_an_apply_that_crashes_still_finishes_and_says_why(wq, monkeypatch):
     config.write_json(wq.data / "decisions.json", {"g1": {"decision": "approve"}})
 
     def broken(jobs):
-        raise RuntimeError("gog crashed")
+        raise RuntimeError("IMAP crashed")
 
     monkeypatch.setitem(server.APPLIERS, "gmail", broken)
     server.run_apply()
     status = json.loads((wq.data / "apply-status.json").read_text())
-    assert (status["running"], status["error"], status["gmail"], status["ok"]) == (False, "Apply stopped: gog crashed", 1, 0)
+    assert (status["running"], status["error"], status["gmail"], status["ok"]) == (False, "Apply stopped: IMAP crashed", 1, 0)
     config.write_json(refresh.candidates_path(), [])
     server.run_apply()
     status = json.loads((wq.data / "apply-status.json").read_text())

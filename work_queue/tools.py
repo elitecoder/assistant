@@ -1,4 +1,4 @@
-"""Run the command-line tools the sources read through: gh, gog, npx (Work IQ), and uv (Playwright)."""
+"""Run the command-line tools the sources read through: gh, npx (Work IQ), and uv (Playwright and the iCal reader)."""
 from __future__ import annotations
 
 import json
@@ -20,9 +20,10 @@ class ToolMissing(SourceError):
     """The command-line tool a source needs isn't installed."""
 
 
-def run(cmd: list[str], *, timeout: int = 120, cwd: Path | None = None, env: dict | None = None) -> str:
+def run(cmd: list[str], *, timeout: int = 120, cwd: Path | None = None, env: dict | None = None,
+        input: str | None = None) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd,
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, input=input,
                            env={**os.environ, **(env or {})})
     except FileNotFoundError as exc:
         raise ToolMissing(f"{cmd[0]} isn't installed") from exc

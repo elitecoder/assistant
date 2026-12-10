@@ -18,8 +18,9 @@ import pytest
 
 from assistant import goals, pointers, todostore, triage as policy_triage
 from work_queue import config, refresh, server, todo_result, traces
+from fake_gmail import mail  # noqa: F401
 from work_queue_fakes import fake_tool, wq  # noqa: F401
-from test_work_queue_inputs import ACCT, NOW, gmail_fakes
+from test_work_queue_inputs import ACCT, NOW, gmail_mail
 
 REPO = Path(__file__).resolve().parent.parent
 ROW = "https://x.slack.com/archives/C1/p1"
@@ -245,8 +246,8 @@ def test_a_send_from_the_email_tab_adopts_the_id_of_its_link_when_the_mark_key_i
     assert wq.items()[-1]["trace"] == registry()[GMAIL["link"]]["trace"] == registry()[MARK]["trace"]
 
 
-def test_every_kind_of_row_the_page_acts_on_gets_an_id_after_a_refresh(wq, monkeypatch):
-    gmail_fakes(wq)
+def test_every_kind_of_row_the_page_acts_on_gets_an_id_after_a_refresh(wq, mail, monkeypatch):
+    gmail_mail(mail)
     wq.sources({"gmail": {"accounts": [ACCT]}})
     refresh.run(now=NOW)
     cands = json.loads(refresh.candidates_path().read_text())

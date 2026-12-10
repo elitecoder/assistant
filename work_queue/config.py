@@ -1,13 +1,14 @@
 """Where the Work queue keeps its settings and data, and which sources you linked.
 
-sources.json holds no secrets. Tokens stay in your environment or in each
-tool's own store (`gh`, `gog`, Work IQ, and the browser profile for Slack).
+sources.json holds no secrets. Tokens stay in your environment, in each tool's
+own store (`gh`, Work IQ, and the browser profile for Slack), or in your macOS
+Keychain (each Gmail app password and secret iCal address; see keychain.py).
 
     {
       "port": 8851,
       "slack": {"team_id": "T0123", "workspace_url": "https://example.slack.com", "close_after_days": 14},
-      "gmail": {"accounts": ["you@example.com"]},
-      "calendar": {"accounts": ["you@example.com"]},
+      "gmail": {"accounts": ["you@gmail.com"]},
+      "calendar": {"accounts": ["you@gmail.com"]},
       "outlook": {"address": "you@example.com"},
       "github": {"skip_authors": []}
     }

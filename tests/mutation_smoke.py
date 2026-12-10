@@ -1301,15 +1301,15 @@ CHECKS = (
     (
         'Send N to agents stays off during a batch',
         'work_queue/page.py',
-        'b.disabled=!API||!n||sending}',
-        'b.disabled=!API||!n}',
+        'b.disabled=!API||!n||sending;',
+        'b.disabled=!API||!n;',
         'tests/test_work_queue_browser.py::test_send_to_agents_lists_every_open_row_and_sends_the_picked_ones_one_at_a_time',
     ),
     (
         'Send N to agents needs the server',
         'work_queue/page.py',
-        'b.disabled=!API||!n||sending}',
-        'b.disabled=!n||sending}',
+        'b.disabled=!API||!n||sending;',
+        'b.disabled=!n||sending;',
         'tests/test_work_queue_browser.py::test_send_to_agents_lists_every_open_row_and_sends_the_picked_ones_one_at_a_time',
     ),
     (
@@ -1560,8 +1560,8 @@ CHECKS = (
     (
         'Gmail apply reports what it reads back',
         'work_queue/server.py',
-        'verified = all(labels is not None and ("TRASH" in labels) != undo for labels in read)',
-        'verified = True',
+        '            verified = read is not None and all(\n                (labels := read.get(mid)) is not None and ("INBOX" if undo else "TRASH") in labels for mid in ids)\n',
+        '            verified = True\n',
         'tests/test_work_queue_server.py::test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_reads_back',
     ),
     (
@@ -1665,15 +1665,15 @@ CHECKS = (
     (
         'unlinking Slack deletes its browser profile',
         'bin/work-queue-setup.py',
-        '        if args.source == "slack" and config.browser_profile().exists():',
-        '        if False:',
+        '    if name == "slack" and config.browser_profile().exists():',
+        '    if False:',
         'tests/test_work_queue_setup.py::test_unlinking_slack_also_deletes_its_browser_profile_and_cookies',
     ),
     (
         'one item reads as one item',
         'work_queue/refresh.py',
-        'f"read {count} item{\'\' if count == 1 else \'s\'}"',
-        'f"read {count} items"',
+        'return f"{count} item{\'\' if count == 1 else \'s\'}"',
+        'return f"{count} items"',
         'tests/test_work_queue_refresh.py::test_one_item_reads_as_one_item',
     ),
     (
@@ -2055,18 +2055,11 @@ CHECKS = (
         'tests/test_work_queue_setup.py::test_any_source_error_with_a_line_break_prints_one_line',
     ),
     (
-        'missing Google client credentials say to add them first',
+        'Calendar needs the Keychain tool as well as uv',
         'bin/work-queue-setup.py',
-        '    fix = CREDENTIALS.format(name=name) if NO_CLIENT in detail.lower() else SIGN_IN[name]',
-        '    fix = SIGN_IN[name]',
-        'tests/test_work_queue_setup.py::test_missing_google_client_credentials_say_to_add_them_first',
-    ),
-    (
-        'a missing gog says where to get it',
-        'bin/work-queue-setup.py',
-        '"Install the gog CLI (https://gogcli.sh, or brew install steipete/tap/gogcli), then run: "',
-        '"Install the gog CLI, then run: "',
-        'tests/test_work_queue_setup.py::test_a_failed_link_prints_the_fix_and_saves_nothing',
+        '"calendar": ("security", "uv")',
+        '"calendar": ("uv",)',
+        'tests/test_work_queue_setup.py::test_status_says_what_each_source_needs_without_signing_in',
     ),
     (
         'Slack reports a missing uv before asking for a token',
@@ -2955,7 +2948,7 @@ CHECKS = (
         'work_queue/server.py',
         '"result": result_of(item) if status == "done" else "",',
         '"result": result_of(item),',
-        'tests/test_work_queue_actions.py::test_state_lists_each_sent_rows_todo_with_its_result_reason_finish_time_and_workspace',
+        'tests/test_work_queue_actions.py::test_state_lists_each_sent_rows_todo_with_its_result_reason_finish_time_workspace_start_and_pr',
     ),
     (
         'Open workspace refuses a reused workspace ref',
@@ -2981,22 +2974,22 @@ CHECKS = (
     (
         'a Gmail read-back that fails is never a success',
         'work_queue/server.py',
-        '        return None\n    return [set(m.get("labelIds") or []) for m in messages]\n',
-        '        return []\n    return [set(m.get("labelIds") or []) for m in messages]\n',
-        'tests/test_work_queue_actions.py::test_a_read_back_that_fails_or_cant_be_parsed_is_never_reported_as_archived',
+        '        return None\n    return [m["labels"] for m in found.values()] or None\n',
+        '        return []\n    return [m["labels"] for m in found.values()] or None\n',
+        'tests/test_work_queue_actions.py::test_a_read_back_that_fails_is_never_reported_as_archived',
     ),
     (
         'Archive acts on the whole conversation',
         'work_queue/server.py',
-        'changed = gog("gmail", "thread", "modify", tid, flag, label, "-a", account)',
-        'changed = gog("gmail", "messages", "modify", tid, flag, label, "-a", account)',
+        '            uids = box.thread_uids([tid])\n            if not uids:',
+        '            uids = box.thread_uids([tid])[:1]\n            if not uids:',
         'tests/test_work_queue_actions.py::test_archive_acts_on_the_whole_thread_then_confirms_every_message_left_the_inbox',
     ),
     (
         'every message in the conversation is checked',
         'work_queue/server.py',
-        '    if not all((label in each) == (flag == "--add") for each in labels):\n',
-        '    if not (label in labels[0]) == (flag == "--add"):\n',
+        '    if not all((label in each) == (sign == "+") for each in labels):\n',
+        '    if not (label in labels[0]) == (sign == "+"):\n',
         'tests/test_work_queue_actions.py::test_a_message_that_still_has_the_label_or_arrived_since_the_refresh_fails_the_check',
     ),
     (
@@ -3011,14 +3004,14 @@ CHECKS = (
         'work_queue/server.py',
         ' or not isinstance(accounts, list) or account not in accounts:\n',
         ':\n',
-        'tests/test_work_queue_actions.py::test_an_unknown_email_action_or_account_changes_nothing_and_runs_no_gog',
+        'tests/test_work_queue_actions.py::test_an_unknown_email_action_or_account_changes_nothing_and_never_reaches_gmail',
     ),
     (
         "a Gmail thread id can't pose as a flag",
         'work_queue/server.py',
         'not THREAD_ID.fullmatch(tid)',
         'not tid',
-        'tests/test_work_queue_actions.py::test_an_unknown_email_action_or_account_changes_nothing_and_runs_no_gog',
+        'tests/test_work_queue_actions.py::test_an_unknown_email_action_or_account_changes_nothing_and_never_reaches_gmail',
     ),
     (
         'Apply leaves hidden email alone',
@@ -3037,8 +3030,8 @@ CHECKS = (
     (
         'a failed message read-back never verifies Trash',
         'work_queue/server.py',
-        '    return set(labels) if isinstance(labels, list) else None\n',
-        '    return set(labels) if isinstance(labels, list) else set()\n',
+        '            verified = read is not None and all(\n',
+        '            verified = read is None or all(\n',
         'tests/test_work_queue_actions.py::test_a_gmail_read_back_that_fails_never_verifies_a_trash_or_a_restore',
     ),
     (
@@ -3156,8 +3149,8 @@ CHECKS = (
     (
         'Approve all leaves hidden email out',
         'work_queue/page.py',
-        "querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone)')].map(r=>r.dataset.key)",
-        "querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept)')].map(r=>r.dataset.key)",
+        "querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone):not(.q-miss)')].map(r=>r.dataset.key)",
+        "querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.q-miss)')].map(r=>r.dataset.key)",
         'tests/test_work_queue_browser.py::test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals',
     ),
     (
@@ -4332,8 +4325,8 @@ CHECKS = (
     (
         'the self-update command names the Python the services use',
         'bin/render-assistant-page.py',
-        '{shlex.quote(sys.executable)} {shlex.quote(str(REPO',
-        "{shlex.quote('python3')} {shlex.quote(str(REPO",
+        '{shlex.quote(sys.executable)} {shlex.quote(str(script',
+        "{shlex.quote('python3')} {shlex.quote(str(script",
         'tests/test_renderer_failures.py::test_a_paused_self_update_gives_a_command_that_works_when_pasted',
     ),
     (
@@ -4346,8 +4339,8 @@ CHECKS = (
     (
         'the self-update command quotes the script path',
         'bin/render-assistant-page.py',
-        "{shlex.quote(str(REPO / 'bin/self_update.py'))} --force",
-        "{REPO / 'bin/self_update.py'} --force",
+        "{shlex.quote(str(script))} --force",
+        "{script} --force",
         'tests/test_renderer_failures.py::test_the_command_quotes_an_install_folder_with_a_space',
     ),
     (
@@ -5823,8 +5816,8 @@ CHECKS = (
     (
         'the mutation job installs coverage, which the coverage gate\'s own tests import',
         '.github/workflows/quality.yml',
-        '          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0\n',
-        '          uv pip install pytest==9.1.1 playwright==1.63.0\n',
+        '          uv pip install pytest==9.1.1 coverage==7.16.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2\n',
+        '          uv pip install pytest==9.1.1 playwright==1.63.0 icalendar==7.3.0 recurring-ical-events==3.8.2\n',
         'tests/test_mutation_shards.py::test_the_mutation_job_installs_what_the_tests_it_runs_import',
     ),
 )

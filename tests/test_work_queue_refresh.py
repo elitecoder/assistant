@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from work_queue import config, page, refresh
-from work_queue.inputs import outlook
+from fake_gmail import mail  # noqa: F401
+from work_queue import config, keychain, page, refresh, triage
+from work_queue.inputs import gmail, outlook
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
-from test_work_queue_inputs import ACCT, ENTRY, ME, NOW, TODAY, fake_slack, gmail_fakes, outlook_fakes  # noqa: F401
+from test_work_queue_google import calendar, event, ics, pacific  # noqa: F401
+from test_work_queue_inputs import ACCT, ENTRY, ME, NOW, TODAY, fake_slack, gmail_mail, outlook_fakes  # noqa: F401
 
 PR = {"number": 7, "title": "Fix it", "url": "https://github.com/o/r/pull/7", "repository": {"nameWithOwner": "o/r"},
       "author": {"login": "ana"}, "createdAt": "2026-11-02T10:00:00Z", "isDraft": False}
@@ -31,9 +33,9 @@ def every_tool(wq):
     fake_tool(wq.bin, "uv", [("", {"exit": 1, "stderr": "should not run"})])
 
 
-def test_only_linked_sources_run(wq):
+def test_only_linked_sources_run(wq, mail):
     every_tool(wq)
-    gmail_fakes(wq)
+    gmail_mail(mail)
     wq.sources({"github": {"skip_authors": []}, "gmail": {"accounts": [ACCT]}})
     status = {s["name"]: s for s in refresh.run(now=NOW)}
     assert {n: s["state"] for n, s in status.items()} == {
@@ -41,7 +43,7 @@ def test_only_linked_sources_run(wq):
     assert status["Slack"]["detail"] == "not linked. Run bin/work-queue-setup.py link slack"
     assert status["Gmail"]["detail"] == "read 8 items" and status["GitHub"]["detail"] == "read 1 item"
     assert calls(wq.bin, "npx") == [] and calls(wq.bin, "uv") == []
-    assert len(calls(wq.bin, "gh")) == 1 and not any("calendar" in c for c in calls(wq.bin, "gog"))
+    assert len(calls(wq.bin, "gh")) == 1 and not any(keychain.CALENDAR in c for c in calls(wq.bin, "security"))
     html = refresh.site_path().read_text()
     assert 'data-key="https://github.com/o/r/pull/7"' in html and 'data-q-title="o/r#7: Fix it"' in html
     assert 'id="slack-saves"' not in html and 'id="email"' not in html and 'id="gmail-1"' in html
@@ -57,13 +59,16 @@ def test_only_linked_sources_run(wq):
     assert json.loads(refresh.candidates_path().read_text()) == {}
 
 
-def test_every_linked_source_renders_into_one_page(wq, fake_slack, monkeypatch):
+def standup(calendar):
+    calendar["ics"] = ics(event("standup@google.com", f"DTSTART;VALUE=DATE:{datetime.now():%Y%m%d}", "Standup"))
+
+
+def test_every_linked_source_renders_into_one_page(wq, mail, fake_slack, calendar, monkeypatch):
     fake_tool(wq.bin, "gh", [("search prs", [PR])])
-    gmail_fakes(wq)
+    made = gmail_mail(mail)
     outlook_fakes(wq)
     outlook_calendar(wq, {"value": [OFFSITE]})
-    fake_tool(wq.bin, "gog", json.loads((wq.bin / "gog.json").read_text()) + [("calendar events", {"events": [
-        {"summary": "Standup", "start": {"date": "2026-11-18"}, "htmlLink": "https://calendar.google.com/e1"}]})])
+    standup(calendar)
     read_outlook = outlook.rows
     monkeypatch.setattr(outlook, "rows", lambda entry: read_outlook(entry, TODAY, lambda s: None))
     monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-test")
@@ -91,7 +96,7 @@ def test_every_linked_source_renders_into_one_page(wq, fake_slack, monkeypatch):
     assert {c["kind"] for c in cands.values()} == {"slack", "gmail", "unsub", "mail"}
     assert [c["url"] for c in cands.values() if c["kind"] == "unsub"] == ["https://list.example/u?id=1"]
     threads = json.loads(refresh.emails_path().read_text())
-    assert sorted(t["tid"] for t in threads.values()) == ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t9"]
+    assert sorted(t["tid"] for t in threads.values()) == sorted(m.tid for n, m in made.items() if n != "t1b")
     assert {t["account"] for t in threads.values()} == {ACCT} and all(k.startswith("gmail:") for k in threads)
     slack_cands = [c for c in cands.values() if c["kind"] == "slack"]
     assert len(slack_cands) == 9 and all(c["link"].startswith("https://acme.slack.com/archives/") for c in slack_cands)
@@ -110,11 +115,10 @@ def test_a_failing_source_shows_its_error_and_the_rest_still_render(wq, monkeypa
     assert error.startswith("Slack: Set SLACK_USER_TOKEN") and "; Outlook: " in error
 
 
-def test_a_failed_outlook_calendar_shows_its_own_error_and_calendar_false_turns_it_off(wq, monkeypatch):
+def test_a_failed_outlook_calendar_shows_its_own_error_and_calendar_false_turns_it_off(wq, calendar, monkeypatch):
     outlook_fakes(wq)
     outlook_calendar(wq, {"results": [{"statusCode": 403, "error": "Forbidden"}]})
-    fake_tool(wq.bin, "gog", [("calendar events", {"events": [
-        {"summary": "Standup", "start": {"date": "2026-11-18"}, "htmlLink": "https://calendar.google.com/e1"}]})])
+    standup(calendar)
     read_outlook = outlook.rows
     monkeypatch.setattr(outlook, "rows", lambda entry: read_outlook(entry, TODAY, lambda s: None))
     wq.sources({"calendar": {"accounts": [ACCT]}, "outlook": {"address": ME}})
@@ -140,6 +144,55 @@ def test_a_failed_outlook_calendar_shows_its_own_error_and_calendar_false_turns_
     assert "Outlook calendar" not in names and "Outlook" in names
     assert len([c for c in calls(wq.bin, "npx") if "calendarView" in c]) == asked
     assert 'id="calendar"' not in refresh.site_path().read_text()
+
+
+OTHER, THIRD = "other@example.com", "third@example.com"
+
+
+def unlinked(source: str, account: str) -> str:
+    what = {"gmail": "Gmail app password", "calendar": "secret iCal address"}[source]
+    return f"{account} has no {what} in your Keychain. Run bin/work-queue-setup.py link {source} --account {account}"
+
+
+def test_an_unlinked_account_hides_no_other_accounts_mail_or_events(wq, mail, calendar):
+    gmail_mail(mail)
+    standup(calendar)
+    wq.sources({"gmail": {"accounts": [OTHER, ACCT]}, "calendar": {"accounts": [ACCT, OTHER]}})
+    status = {s["name"]: s for s in refresh.run(now=NOW)}
+    assert status["Gmail"] == {"name": "Gmail", "state": "error",
+                               "detail": f"read 8 items, but {unlinked('gmail', OTHER)}"}
+    assert status["Calendar"] == {"name": "Calendar", "state": "error",
+                                  "detail": f"read 1 item, but {unlinked('calendar', OTHER)}"}
+    html = refresh.site_path().read_text()
+    assert f"<h3>Gmail: {ACCT} " in html and f"<h3>Gmail: {OTHER} " not in html
+    assert "Lunch?" in html and "All day · Standup" in html
+    assert 'class="src-error"><b>Gmail</b>' in html and 'class="src-error"><b>Calendar</b>' in html
+    assert {t["account"] for t in json.loads(refresh.emails_path().read_text()).values()} == {ACCT}
+    assert json.loads(refresh.status_path().read_text())["error"] == (
+        f"Gmail: read 8 items, but {unlinked('gmail', OTHER)}; Calendar: read 1 item, but {unlinked('calendar', OTHER)}")
+
+    wq.sources({"gmail": {"accounts": [OTHER, THIRD]}})
+    status = {s["name"]: s for s in refresh.run(now=NOW)}
+    assert status["Gmail"] == {"name": "Gmail", "state": "error",
+                               "detail": f"{unlinked('gmail', OTHER)}; {unlinked('gmail', THIRD)}"}
+    assert "<h3>Gmail: " not in refresh.site_path().read_text()
+
+
+def test_triage_counts_gmail_as_read_only_when_every_account_was_read(wq, mail):
+    gmail_mail(mail)
+    assert triage.read_sources(refresh.read_sources(config.load(), None, NOW)) == {"Gmail"}
+    wq.sources({"gmail": {"accounts": [ACCT, OTHER]}})
+    snap = refresh.read_sources(config.load(), None, NOW)
+    assert set(snap["gmail"]) == {ACCT} and triage.read_sources(snap) == set()
+
+
+def test_a_bug_in_one_accounts_reader_isnt_reported_as_that_account_failing(wq, mail, monkeypatch):
+    gmail_mail(mail)
+    read = gmail.rows
+    monkeypatch.setattr(gmail, "rows", lambda account: read(account) if account == ACCT else {}["bug"])
+    wq.sources({"gmail": {"accounts": [ACCT, OTHER]}})
+    with pytest.raises(KeyError, match="bug"):
+        refresh.run(now=NOW)
 
 
 def test_an_unreadable_settings_file_stops_the_refresh_and_says_why(wq, capsys):

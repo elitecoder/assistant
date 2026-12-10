@@ -1,4 +1,4 @@
-"""Fake command-line tools for the Work queue tests: gh, gog, npx, uv, and claude, plus a fake triage model.
+"""Fake command-line tools for the Work queue tests: gh, npx, uv, and claude, plus a fake triage model.
 
 Each fake tool logs its arguments to <bin>/<name>.log and answers with the first
 response whose key appears in its joined arguments. A response is JSON to
@@ -181,8 +181,9 @@ def calls(bin_dir: Path, name: str) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
-# The tools the Work queue runs. Linux keeps some of them, such as gh, in /usr/bin; macOS never does.
-REAL_TOOLS = frozenset(("gh", "npx", "uv"))
+# The tools the Work queue runs. Linux keeps some of them, such as gh, in /usr/bin; macOS keeps security, which reads
+# and writes your real Keychain, there.
+REAL_TOOLS = frozenset(("gh", "npx", "uv", "security"))
 
 
 @functools.cache

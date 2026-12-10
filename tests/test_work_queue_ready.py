@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from test_work_queue_actions import KEY, MARK, gmail, thread
+from fake_gmail import mail  # noqa: F401
+from test_work_queue_actions import KEY, MARK, convo
 from test_work_queue_inputs import FakeSlack, msg
 from work_queue import config, ready, refresh, server, tools
 from work_queue_fakes import calls, fake_tool, wq  # noqa: F401
@@ -346,7 +347,7 @@ def send_row(wq):
 
 
 def archive_email(wq):
-    gmail(wq, thread([], []))
+    convo(wq.gmail, ["INBOX"], ["INBOX"])
     return lambda: server.gmail_action({"key": KEY, "action": "archive"}), MARK
 
 
@@ -357,7 +358,8 @@ def auto_clear(wq):
 
 
 @pytest.mark.parametrize("writer", [set_mark, send_row, archive_email, auto_clear])
-def test_every_change_to_marks_waits_for_the_lock_and_keeps_the_other_processs_mark(wq, writer):
+def test_every_change_to_marks_waits_for_the_lock_and_keeps_the_other_processs_mark(wq, mail, writer):
+    wq.gmail = mail
     config.write_json(wq.data / "marks.json", {})
     write, key = writer(wq)
     held_marks_survive(wq, write, key)

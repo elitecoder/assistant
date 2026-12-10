@@ -10,8 +10,9 @@ import pytest
 
 from assistant import effects, feedback, telemetry, todostore, why
 from work_queue import config, refresh, server, traces
+from fake_gmail import mail  # noqa: F401
 from work_queue_fakes import wq  # noqa: F401
-from test_feedback_server import CAND, GMAIL_MARK, LINK, PR, SECRET, SENDER, TITLE, seed
+from test_feedback_server import CAND, GMAIL_MARK, LINK, PR, SECRET, SENDER, TITLE, gmail_server, seed  # noqa: F401
 from test_work_queue_actions import http, pro  # noqa: F401
 
 FIRST = 1_795_000_000.0
