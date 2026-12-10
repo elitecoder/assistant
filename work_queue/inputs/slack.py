@@ -91,22 +91,37 @@ def shape(client: Client, m: dict, limit: int = 900) -> dict:
             "ts": m["ts"], "text": client.clean(text)[:limit], "to_me": f"<@{client.me}>" in text}
 
 
-def attached(m: dict) -> str:
-    """The words of a message's attachments, such as an app's post: each one's title and text."""
-    return "\n".join(filter(None, (part for a in m.get("attachments") or []
-                                   for part in (a.get("title"), a.get("text") or a.get("fallback")))))
+def block_text(node) -> list[str]:
+    """Every piece of text in a block, however deeply it's nested."""
+    if isinstance(node, list):
+        return [t for item in node for t in block_text(item)]
+    if not isinstance(node, dict):
+        return []
+    return [*([node["text"]] if isinstance(node.get("text"), str) else []), *block_text(list(node.values()))]
+
+
+def extra(m: dict) -> str:
+    """The words a message shows besides its own text: its attachments' (an app's card, a shared message, a link
+    preview), with their fields, and its blocks but the rich text that repeats its text."""
+    parts = [part for a in m.get("attachments") or []
+             for part in (a.get("pretext"), a.get("author_name"), a.get("title"), a.get("text") or a.get("fallback"),
+                          *(f'{f.get("title", "")}: {f.get("value", "")}' for f in a.get("fields") or []),
+                          a.get("footer"))]
+    parts += [t for b in m.get("blocks") or [] if b.get("type") != "rich_text" for t in block_text(b)]
+    return "\n".join(p for p in parts if p)
 
 
 def whole(client: Client, msgs: list[dict], ts: str) -> list[dict]:
-    """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved,
-    `to_me` one that mentions you or your first name, and `cut` one whose words aren't all here: longer than
-    THREAD_TEXT, which is cut, or a file with no text. A message with no text of its own reads as its attachments'."""
-    first = (client.me_name or "").split(" ")[0]
-    named = re.compile(rf"\b{re.escape(first)}\b", re.I) if first else None
+    """Every message the evidence check reads, oldest first, with its attachments' and blocks' words: `mine` marks
+    yours, `saved` the message you saved, `to_me` one that mentions you or uses your name, and `cut` one whose words
+    aren't all here: longer than THREAD_TEXT, which is cut, a file or image, or an attachment with no words."""
+    names = [t for t in re.split(r"[\s,]+", client.me_name or "") if len(t) >= 2]
+    named = re.compile(rf"\b(?:{'|'.join(map(re.escape, names))})\b", re.I) if names else None
     out = []
     for m in msgs:
-        s = shape(client, {**m, "text": m.get("text") or attached(m)}, THREAD_TEXT + 1)
-        hidden = not s["text"].strip() and bool(m.get("files") or m.get("attachments"))
+        s = shape(client, {**m, "text": "\n".join(filter(None, (m.get("text"), extra(m))))}, THREAD_TEXT + 1)
+        hidden = (bool(m.get("files")) or any(b.get("type") == "image" for b in m.get("blocks") or [])
+                  or (not s["text"].strip() and bool(m.get("attachments"))))
         out.append({**s, "text": s["text"][:THREAD_TEXT], "cut": len(s["text"]) > THREAD_TEXT or hidden,
                     "to_me": s["to_me"] or bool(named and named.search(s["text"])),
                     "mine": m.get("user") == client.me, "saved": m["ts"] == ts})
@@ -129,16 +144,16 @@ def context(client: Client, cid: str, ts: str) -> dict:
         replies = client.call("conversations.replies", {"channel": cid, "ts": root, "limit": 200})
         msgs = replies.get("messages") or msgs
     threaded = root != ts or bool(target.get("reply_count"))
-    cut = "partial" if threaded and (bool(replies.get("has_more")) or not replies.get("messages")) else ""
     if threaded:
         after = [m for m in msgs if float(m["ts"]) > float(ts)]
+        cut = "partial" if replies.get("has_more") or not replies.get("messages") else ""
     elif ch["kind"] in ("dm", "mpim"):
         window = client.call("conversations.history", {"channel": cid, "oldest": ts, "limit": 20,
                                                        "latest": f"{float(ts) + TWO_DAYS:.6f}"})
         after = sorted((m for m in window.get("messages") or [] if m["ts"] != ts), key=lambda m: float(m["ts"]))
-        cut = "direct"
+        cut = "outside"
     else:
-        after = []
+        after, cut = [], "outside"
     before = [m for m in msgs if float(m["ts"]) < float(ts)] if threaded else []
     return {**rec, "thread_ts": root, "msg": shape(client, target),
             "root": shape(client, msgs[0]) if root != ts else None,

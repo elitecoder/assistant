@@ -194,8 +194,8 @@ def test_a_save_apply_marks_stops_waiting_to_be_tried_again(wq, now):
     hold_for_retry(wq, now, key2(TS2), TS2)
     slack_answers(wq, {SAVE: DONE})
     from work_queue import refresh as refresher
-    config.write_json(refresher.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1}})
-    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT}})
+    config.write_json(refresher.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1, "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT, "proof": "p1"}})
     server.run_apply()
     assert list(held(wq)) == [key2(TS2)]
 

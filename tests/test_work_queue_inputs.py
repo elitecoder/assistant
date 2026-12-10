@@ -149,9 +149,9 @@ def test_the_evidence_check_gets_each_saves_whole_thread(fake_slack, wq):
 
 def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
     rows = {r["key"]: r for r in slack.rows(ENTRY, fake_slack, NOW)}
-    assert {k: r["thread_cut"] for k, r in rows.items() if r["thread_cut"]} == {f"D1:{ts(30)}": "direct",
-                                                                               f"G1:{ts(40)}": "direct"}, \
-        "a direct message without a thread has no whole thread; a channel post read from its history does"
+    outside = {f"C1:{ts(n)}" for n in (20, 21, 22, 3, 23)} | {f"D1:{ts(30)}", f"G1:{ts(40)}"}
+    assert {k: r["thread_cut"] for k, r in rows.items() if r["thread_cut"]} == dict.fromkeys(outside, "outside"), \
+        "a message outside a thread, in a channel or a direct message, has no whole thread"
     fs = FakeSlack()
     root = ts(40)
     fs.threads[("C1", root)] = [msg(root, "U2", "<@U1> can you look?", reply_count=1, thread_ts=root),
@@ -183,6 +183,26 @@ def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
     assert [(m["to_me"], m["cut"]) for m in thread] == [(True, False), (False, False), (False, True), (False, False)], \
         "your first name marks a message to you, and a file with no text hides its words"
     assert thread[3]["text"] == "Build 12 passed\nBuild 12 passed on main", "an app's post reads as its attachment"
+
+
+def test_the_check_reads_every_word_a_message_shows_or_marks_it_cut(wq):
+    client = Client("xoxp-test", FakeSlack())
+    client.me_name = "Sharma, Mukul"
+    msgs = [msg("1.1", "U2", "fyi", attachments=[{"author_name": "Ana", "text": "Mukul, can you own the rollout by Friday?"}]),
+            msg("1.2", "", "", username="jira", attachments=[{"pretext": "Assigned to you", "title": "FFP-12: Fix trim",
+                                                              "fields": [{"title": "Assignee", "value": "Bo"}]}]),
+            msg("1.3", "", "", username="approvals", blocks=[
+                {"type": "section", "text": {"type": "mrkdwn", "text": "<@U1> please approve the release"}},
+                {"type": "rich_text", "elements": [{"type": "text", "text": "repeats the text"}]}]),
+            msg("1.4", "U2", "see the doc", files=[{"id": "F1", "title": "Action items"}]),
+            msg("1.5", "U2", "look", blocks=[{"type": "image", "image_url": "https://x.example/y.png", "alt_text": "chart"}]),
+            msg("1.6", "U3", "Bo will do it")]
+    out = slack.whole(client, msgs, "1.1")
+    assert out[0]["text"] == "fyi\nAna\nMukul, can you own the rollout by Friday?", "a shared message's words are read"
+    assert out[1]["text"] == "Assigned to you\nFFP-12: Fix trim\nAssignee: Bo", "an app card's words are read"
+    assert out[2]["text"] == "@Me please approve the release", "an app's blocks are read, but not rich text twice"
+    assert [m["to_me"] for m in out] == [True, False, True, False, False, False], "your name in any order marks it"
+    assert [m["cut"] for m in out] == [False, False, False, True, True, False], "a file or an image can't be read"
 
 
 def test_slack_question_needs_a_question_mark_or_a_mention(fake_slack):

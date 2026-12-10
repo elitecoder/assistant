@@ -883,11 +883,14 @@ def start_refresh():
 
 
 def standing(decisions: dict, cands: dict) -> dict:
-    """The decisions that still stand. An approval of a candidate with a proof, a Slack save the evidence check offered,
-    stands only for the proof it was given on: a new or changed verdict, or an approval from before proofs, starts
-    undecided."""
-    return {k: v for k, v in decisions.items()
-            if v.get("decision") != "approve" or (cands.get(k) or {}).get("proof") in (None, v.get("proof"))}
+    """The decisions that still stand. An approval of a Slack save stands only for the proof it was given on, the
+    evidence check's verdict: a new or changed verdict, an approval from before proofs, or a candidate with no proof
+    (a page built before the check) starts undecided."""
+    def stands(k: str, v: dict) -> bool:
+        cand = cands.get(k) or {}
+        return (v.get("decision") != "approve" or cand.get("kind") != "slack"
+                or bool(cand.get("proof")) and cand.get("proof") == v.get("proof"))
+    return {k: v for k, v in decisions.items() if stands(k, v)}
 
 
 def decide(body: dict):

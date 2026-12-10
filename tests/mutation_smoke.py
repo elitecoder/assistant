@@ -784,7 +784,7 @@ CHECKS = (
         'work_queue/triage.py',
         'bounded(entry.get("evidence"), QUOTE_MAX, required=proof)',
         'bounded(entry.get("evidence"), QUOTE_MAX, required=False)',
-        'tests/test_work_queue_triage.py::test_a_quiet_save_is_offered_to_clear_only_with_proof',
+        'tests/test_work_queue_triage.py::test_an_evidence_verdict_outside_the_schema_is_dropped',
     ),
     (
         'a clear verdict needs one of the rules',
@@ -838,8 +838,8 @@ CHECKS = (
     (
         'a quote must appear in its own save\'s thread',
         'work_queue/triage.py',
-        '    return v["verdict"] == "needs_you" or (len(quote) >= QUOTE_MIN and any(',
-        '    return True or (len(quote) >= QUOTE_MIN and any(',
+        '    return len(quote) >= QUOTE_MIN and any(quote in plain(line.split(": ", 1)[1]) for line in thread)\n',
+        '    return True\n',
         'tests/test_work_queue_triage.py::test_a_quiet_save_is_offered_to_clear_only_with_proof',
     ),
     (
@@ -852,8 +852,8 @@ CHECKS = (
     (
         'an evidence answer with usable verdicts for fewer than half its saves fails',
         'work_queue/triage.py',
-        'return enough(found and {j: v for j, v in found.items() if quoted(v, batch[j]["thread"])}, len(batch))',
-        'return found and {j: v for j, v in found.items() if quoted(v, batch[j]["thread"])}',
+        'return enough(found and {j: v for j, v in found.items() if proven(v, j, batch)}, len(batch))',
+        'return found and {j: v for j, v in found.items() if proven(v, j, batch)}',
         'tests/test_work_queue_triage.py::test_an_answer_with_usable_verdicts_for_fewer_than_half_its_saves_fails',
     ),
     (
@@ -880,7 +880,7 @@ CHECKS = (
     (
         'a thread with more replies than Slack gave is cut',
         'work_queue/inputs/slack.py',
-        'bool(replies.get("has_more")) or not',
+        'replies.get("has_more") or not',
         'not',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
@@ -957,8 +957,8 @@ CHECKS = (
     (
         'a quote needs QUOTE_MIN characters',
         'work_queue/triage.py',
-        '(len(quote) >= QUOTE_MIN and any(',
-        '(any(',
+        'return len(quote) >= QUOTE_MIN and any(',
+        'return any(',
         'tests/test_work_queue_triage.py::test_a_quote_must_be_enough_words_from_one_message',
     ),
     (
@@ -978,22 +978,15 @@ CHECKS = (
     (
         'a direct message without a thread isn\'t checked',
         'work_queue/inputs/slack.py',
-        '        cut = "direct"\n',
+        '        cut = "outside"\n',
         '        cut = ""\n',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
     (
         'a thread Slack wouldn\'t show whole is cut',
         'work_queue/inputs/slack.py',
-        ' or not replies.get("messages"))',
-        ')',
-        'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
-    ),
-    (
-        'only a thread can be cut short by Slack',
-        'work_queue/inputs/slack.py',
-        '"partial" if threaded and (',
-        '"partial" if (',
+        ' or not replies.get("messages") else ""',
+        ' else ""',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
     (
@@ -1020,8 +1013,8 @@ CHECKS = (
     (
         'an approval stands only for the proof it was given on',
         'work_queue/server.py',
-        'if v.get("decision") != "approve" or (cands.get(k) or {}).get("proof") in (None, v.get("proof"))',
-        'if True',
+        'or bool(cand.get("proof")) and cand.get("proof") == v.get("proof"))',
+        'or True)',
         'tests/test_work_queue_server.py::test_an_approval_stands_only_for_the_proof_it_was_given_on',
     ),
     (
@@ -1090,9 +1083,72 @@ CHECKS = (
     (
         'an app\'s post reads as its attachment',
         'work_queue/inputs/slack.py',
-        '{**m, "text": m.get("text") or attached(m)}',
-        'm',
+        '"\\n".join(filter(None, (m.get("text"), extra(m))))',
+        'm.get("text") or ""',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
+    ),
+    (
+        'a page built before the check offers no Slack save to apply',
+        'work_queue/server.py',
+        'or bool(cand.get("proof")) and ',
+        'or ',
+        'tests/test_work_queue_server.py::test_an_approval_stands_only_for_the_proof_it_was_given_on',
+    ),
+    (
+        'a channel post outside a thread isn\'t checked',
+        'work_queue/inputs/slack.py',
+        '        after, cut = [], "outside"\n',
+        '        after, cut = [], ""\n',
+        'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
+    ),
+    (
+        'an app\'s blocks are read',
+        'work_queue/inputs/slack.py',
+        '    parts += [t for b in m.get("blocks") or [] if b.get("type") != "rich_text" for t in block_text(b)]\n',
+        '',
+        'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
+    ),
+    (
+        'an attachment\'s fields and pretext are read',
+        'work_queue/inputs/slack.py',
+        'for part in (a.get("pretext"), a.get("author_name"), a.get("title"), a.get("text") or a.get("fallback"),',
+        'for part in (a.get("title"), a.get("text") or a.get("fallback"),',
+        'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
+    ),
+    (
+        'a file makes a message unreadable even with text',
+        'work_queue/inputs/slack.py',
+        'hidden = (bool(m.get("files")) or ',
+        'hidden = (',
+        'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
+    ),
+    (
+        'an image block makes a message unreadable',
+        'work_queue/inputs/slack.py',
+        'any(b.get("type") == "image" for b in m.get("blocks") or [])',
+        'False',
+        'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
+    ),
+    (
+        'your name in any order marks a message to you',
+        'work_queue/inputs/slack.py',
+        'names = [t for t in re.split(r"[\\s,]+", client.me_name or "") if len(t) >= 2]',
+        'names = (client.me_name or "").split(" ")[:1]',
+        'tests/test_work_queue_inputs.py::test_the_check_reads_every_word_a_message_shows_or_marks_it_cut',
+    ),
+    (
+        'a quote in another save\'s thread too proves neither',
+        'work_queue/triage.py',
+        'quoted(v, other["thread"]) for k, other in enumerate(batch) if k != j))',
+        'False for k, other in enumerate(batch) if k != j))',
+        'tests/test_work_queue_triage.py::test_a_quote_in_another_saves_thread_too_proves_neither',
+    ),
+    (
+        'a sender\'s name can\'t pass as a quote',
+        'work_queue/triage.py',
+        '[:100].replace(": ", " ")}',
+        '[:100]}',
+        'tests/test_work_queue_triage.py::test_a_quote_must_be_enough_words_from_one_message',
     ),
     (
         'a recently active Slack save stays open',

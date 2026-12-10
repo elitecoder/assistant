@@ -537,7 +537,9 @@ Who spoke last and how long a thread has been quiet never prove a save is
 finished. In Pro mode, the model reads each quiet Slack save's whole thread,
 not the page's excerpt, and returns one verdict. Each message shows who wrote
 it and the day; your own messages read **You**, and a message that
-@-mentions you or uses your first name is marked **[to you]**. An ask to a group, `@here`, or `@channel`
+@-mentions you or uses your name is marked **[to you]**. A message's words
+include its attachments' (an app's card, a shared message, a link preview,
+with their fields) and its blocks. An ask to a group, `@here`, or `@channel`
 that nobody answered counts as an ask of you.
 
 - **clear**, with the rule and the words from the thread that prove it: A,
@@ -550,21 +552,21 @@ that nobody answered counts as an ask of you.
 - **needs_you**, with what you owe and to whom.
 
 A **clear** or **aware** without a rule or a quote isn't proof. Neither is a
-quote shorter than 8 characters, or one that isn't in the words of one message
+quote shorter than 8 characters, one that isn't in the words of one message
 of that save's own thread (who wrote it and when don't count; spaces, letter
-case, and curly quote marks don't matter). The save stays under **Not checked
+case, and curly quote marks don't matter), or one that's also in another
+save's thread checked in the same call. The save stays under **Not checked
 yet**. A save
 the answer names twice gets no verdict. A save without a verdict is never
 offered: the model hasn't read it yet, its call failed, or Pro mode is off.
 
 A thread the check can't read in full is never sent. It's listed under **The
-check can't read these in full**, with the reason: a direct or group message
-saved outside a thread (the conversation goes on before and after it), a
-thread Slack gave only part of (more than 200 replies, or Slack wouldn't show
-the whole thread), a file with no text, a message longer than the 8,000
-characters the scrub reads, or a whole thread longer than 12,000 characters.
-An app's post with no text of its own reads as its attachments' titles and
-text. Secrets are removed first, as for
+check can't read these in full**, with the reason: a message saved outside a
+thread, in a channel or a direct message (the conversation goes on before and
+after it), a thread Slack gave only part of (more than 200 replies, or Slack
+wouldn't show the whole thread), a message with a file or an image, an
+attachment with no words, a message longer than the 8,000 characters the
+scrub reads, or a whole thread longer than 12,000 characters. Secrets are removed first, as for
 every row.
 
 A refresh checks up to 40 saves, 8 to a call, after the other triage calls;
@@ -654,8 +656,8 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
   its own thread, nothing is applied until you approve it and select **Apply
   approvals**, and once the swaying save changes or leaves, the rest of its
   call is checked again. An approval stands only for the verdict it was given
-  on: when a save's verdict changes, or for an approval from before this
-  check, the save starts undecided again.
+  on: when a save's verdict changes, for an approval from before this check,
+  or on a page built before it, the save starts undecided again.
 
 ### When triage fails or stops
 

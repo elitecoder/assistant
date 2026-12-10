@@ -109,7 +109,8 @@ QUOTE_MAX, NOTE_MAX = 300, 250
 QUOTE_MIN = 8
 UNREADABLE = {
     "none": "Slack gave no thread for it.",
-    "direct": "It's a direct message outside a thread, so there's no whole thread to read.",
+    "outside": "It's a message outside a thread: the conversation goes on before and after it, so there's no whole "
+               "thread to read.",
     "partial": "Slack showed only part of its thread.",
     "cut": "It has a file, or a post too long to read in full.",
     "long": "Its thread is longer than the check reads.",
@@ -175,8 +176,6 @@ For each row return:
   "let me", "I'm fixing", "I'm working on", "will deploy", "we can add", or an offer such as "I can send you".
   An open promise anywhere in the thread, not only in the last message, means "needs_you".
 - Who wrote last and how long the thread has been quiet never prove anything is done.
-- In a direct or group message without a thread, the messages after [saved] are the next two days of the
-  conversation. They answer the saved message only when they're about it.
 - rule: "A", "B", or "C" for "clear" and "aware": the rule the thread meets. For "aware", that's the rule it
   would meet if this person had done the work: usually "B", or "A" for news that asked nothing of them. Null for
   "needs_you".
@@ -269,7 +268,7 @@ def day_of(ts) -> str:
 
 def thread_lines(r: dict) -> list[str]:
     """The quiet save's thread as the evidence check reads it, secrets removed."""
-    return [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100]}, {day_of(m["ts"])}'
+    return [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100].replace(": ", " ")}, {day_of(m["ts"])}'
             f'{" [saved]" if m["saved"] else ""}{" [to you]" if m["to_me"] and not m["mine"] else ""}: '
             f'{scrub(m["text"])}' for m in r.get("thread") or []]
 
@@ -288,12 +287,17 @@ def plain(text: str) -> str:
 
 
 def quoted(v: dict, thread: list[str]) -> bool:
-    """Whether a verdict's quote is in one message of the thread it was asked about, not in a line's who and when, and
-    at least QUOTE_MIN characters long, so a made-up quote, or another row's, proves nothing. A "needs_you" verdict has
-    no quote."""
+    """Whether a verdict's quote is at least QUOTE_MIN characters of one message's words in a thread, not of a line's
+    who and when."""
     quote = plain(v["evidence"])
-    return v["verdict"] == "needs_you" or (len(quote) >= QUOTE_MIN and any(quote in plain(line.split(": ", 1)[1])
-                                                                         for line in thread))
+    return len(quote) >= QUOTE_MIN and any(quote in plain(line.split(": ", 1)[1]) for line in thread)
+
+
+def proven(v: dict, j: int, batch: list[dict]) -> bool:
+    """Whether a verdict proves row j of its call. A "needs_you" needs no proof; any other must quote row j's thread
+    and no other row's, so a made-up quote, a swapped answer, or a phrase in every thread proves nothing."""
+    return v["verdict"] == "needs_you" or (quoted(v, batch[j]["thread"]) and not any(
+        quoted(v, other["thread"]) for k, other in enumerate(batch) if k != j))
 
 
 def quiet_items(snap: dict) -> list[dict]:
@@ -840,7 +844,7 @@ class Triage:
         for batch in (todo[n:n + EVIDENCE_BATCH] for n in range(0, len(todo), EVIDENCE_BATCH)):
             def shaped(text, batch=batch):
                 found = parse_evidence(text, len(batch))
-                return enough(found and {j: v for j, v in found.items() if quoted(v, batch[j]["thread"])}, len(batch))
+                return enough(found and {j: v for j, v in found.items() if proven(v, j, batch)}, len(batch))
             payload = [{"id": j, **{k: i[k] for k in ("where", "kind", "thread")}} for j, i in enumerate(batch)]
             found = self.call("Evidence check", fenced(f"{EVIDENCE_RUBRIC}\n{date_line}", payload), shaped)
             remember(batch, found or {}, cache, batches)
