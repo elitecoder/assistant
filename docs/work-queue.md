@@ -564,9 +564,10 @@ A thread the check can't read in full is never sent. It's listed under **The
 check can't read these in full**, with the reason: a message saved outside a
 thread, in a channel or a direct message (the conversation goes on before and
 after it), a thread Slack gave only part of (more than 200 replies, or Slack
-wouldn't show the whole thread), a message with a file or an image, an
-attachment with no words, a message longer than the 8,000 characters the
-scrub reads, or a whole thread longer than 12,000 characters. Secrets are removed first, as for
+wouldn't show the whole thread), a message with a file, an image or file
+block, or an attachment with no words, a message longer than the 8,000
+characters the scrub reads, or a whole thread longer than 12,000 characters.
+An app's icons and a link preview's picture don't count as content. Secrets are removed first, as for
 every row.
 
 A refresh checks up to 40 saves, 8 to a call, after the other triage calls;
@@ -656,8 +657,9 @@ for the next refresh, and the Open list says how many. Verdicts are cached in
   its own thread, nothing is applied until you approve it and select **Apply
   approvals**, and once the swaying save changes or leaves, the rest of its
   call is checked again. An approval stands only for the verdict it was given
-  on: when a save's verdict changes, for an approval from before this check,
-  or on a page built before it, the save starts undecided again.
+  on: when a save's verdict changes, or for an approval from before this
+  check, the save starts undecided again. **Approve** on a page built before
+  the check asks you to select **Refresh** first.
 
 ### When triage fails or stops
 

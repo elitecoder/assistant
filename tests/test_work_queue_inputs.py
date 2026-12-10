@@ -191,18 +191,30 @@ def test_the_check_reads_every_word_a_message_shows_or_marks_it_cut(wq):
     msgs = [msg("1.1", "U2", "fyi", attachments=[{"author_name": "Ana", "text": "Mukul, can you own the rollout by Friday?"}]),
             msg("1.2", "", "", username="jira", attachments=[{"pretext": "Assigned to you", "title": "FFP-12: Fix trim",
                                                               "fields": [{"title": "Assignee", "value": "Bo"}]}]),
-            msg("1.3", "", "", username="approvals", blocks=[
+            msg("1.3", "", "Q&amp;A &lt;release&gt;", username="approvals", blocks=[
                 {"type": "section", "text": {"type": "mrkdwn", "text": "<@U1> please approve the release"}},
-                {"type": "rich_text", "elements": [{"type": "text", "text": "repeats the text"}]}]),
+                {"type": "rich_text", "elements": [{"type": "text", "text": "Q&A <release>"}]}]),
             msg("1.4", "U2", "see the doc", files=[{"id": "F1", "title": "Action items"}]),
             msg("1.5", "U2", "look", blocks=[{"type": "image", "image_url": "https://x.example/y.png", "alt_text": "chart"}]),
-            msg("1.6", "U3", "Bo will do it")]
+            msg("1.6", "U3", "Bo will do it"),
+            msg("1.7", "U2", "see below", attachments=[{"blocks": [
+                {"type": "section", "text": {"type": "mrkdwn", "text": "<@U1> please sign off"}}]}]),
+            msg("1.8", "", "New message", username="workflow", blocks=[{"type": "rich_text", "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "user", "user_id": "U1"},
+                                                           {"type": "text", "text": " can you approve it?"}]}]}]),
+            msg("1.9", "U2", "here", blocks=[{"type": "file", "external_id": "x", "source": "remote"}]),
+            msg("2.1", "U2", "screenshot", attachments=[{"image_url": "https://x.example/s.png"}])]
     out = slack.whole(client, msgs, "1.1")
     assert out[0]["text"] == "fyi\nAna\nMukul, can you own the rollout by Friday?", "a shared message's words are read"
     assert out[1]["text"] == "Assigned to you\nFFP-12: Fix trim\nAssignee: Bo", "an app card's words are read"
-    assert out[2]["text"] == "@Me please approve the release", "an app's blocks are read, but not rich text twice"
-    assert [m["to_me"] for m in out] == [True, False, True, False, False, False], "your name in any order marks it"
-    assert [m["cut"] for m in out] == [False, False, False, True, True, False], "a file or an image can't be read"
+    assert out[2]["text"] == "Q&amp;A &lt;release&gt;\n@Me please approve the release", \
+        "an app's blocks are read, but not rich text that repeats the text"
+    assert out[6]["text"] == "see below\n@Me please sign off", "an attachment's blocks are read"
+    assert out[7]["text"] == "New message\n@Me\n can you approve it?", "rich text that says more than the text is read"
+    assert [m["to_me"] for m in out] == [True, False, True, False, False, False, True, True, False, False], \
+        "your name in any order, or a mention in any block, marks it"
+    assert [m["cut"] for m in out] == [False, False, False, True, True, False, False, False, True, True], \
+        "a file, an image, a file block, or an attachment with no words can't be read"
 
 
 def test_slack_question_needs_a_question_mark_or_a_mention(fake_slack):

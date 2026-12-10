@@ -898,6 +898,8 @@ def decide(body: dict):
     cands = config.read_json(refresh.candidates_path(), {})
     if decision not in ("approve", "keep", "undo", "clear") or not isinstance(keys, list) or not all(k in cands for k in keys):
         return 400, {"error": "unknown key or decision"}
+    if decision == "approve" and any(cands[k]["kind"] == "slack" and not cands[k].get("proof") for k in keys):
+        return 409, {"error": "This page was built before the evidence check. Select Refresh, then approve."}
     decisions_file = path("decisions.json")
     with lock:
         d = config.read_json(decisions_file, {})

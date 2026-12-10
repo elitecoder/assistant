@@ -630,6 +630,8 @@ def test_an_approval_stands_only_for_the_proof_it_was_given_on(wq):
     config.write_json(refresh.candidates_path(), {"s1": {k: v for k, v in cand.items() if k != "proof"}})
     config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT}})
     assert server.state()["decisions"] == {}, "a page built before the check offers nothing to apply"
+    assert server.decide({"keys": ["s1"], "decision": "approve"}) == (409, {
+        "error": "This page was built before the evidence check. Select Refresh, then approve."}), "and says so"
 
 
 def test_apply_runs_once_at_a_time(wq, monkeypatch):
