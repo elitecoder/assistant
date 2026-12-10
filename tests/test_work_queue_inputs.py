@@ -149,7 +149,8 @@ def test_the_evidence_check_gets_each_saves_whole_thread(fake_slack, wq):
 
 def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
     rows = {r["key"]: r for r in slack.rows(ENTRY, fake_slack, NOW)}
-    assert {k for k, r in rows.items() if r["thread_cut"]} == {f"D1:{ts(30)}", f"G1:{ts(40)}"}, \
+    assert {k: r["thread_cut"] for k, r in rows.items() if r["thread_cut"]} == {f"D1:{ts(30)}": "direct",
+                                                                               f"G1:{ts(40)}": "direct"}, \
         "a direct message without a thread has no whole thread; a channel post read from its history does"
     fs = FakeSlack()
     root = ts(40)
@@ -164,21 +165,24 @@ def test_a_thread_slack_gives_only_part_of_is_marked_cut(fake_slack, wq):
     assert not rec["thread_cut"] and rec["thread"][0]["to_me"] and not rec["thread"][1]["to_me"]
     assert rec["thread"][1]["cut"] and len(rec["thread"][1]["text"]) == scrubber.SCRUB_MAX and not rec["thread"][0]["cut"], \
         "a message longer than the scrub reads is cut, so the check never reads a silently shortened one"
-    assert slack.context(Client("xoxp-test", more), "C1", root)["thread_cut"], "more replies than Slack gave"
+    assert slack.context(Client("xoxp-test", more), "C1", root)["thread_cut"] == "partial", "more replies than Slack gave"
 
     def lost(method, params, token):
         if method == "conversations.replies" and params["ts"] == root:
             return {"ok": False, "error": "thread_not_found"}
         return fs(method, params, token)
     assert not slack.context(Client("xoxp-test", fs), "C1", ts(39))["thread_cut"]
-    assert slack.context(Client("xoxp-test", lost), "C1", ts(39))["thread_cut"], "a thread Slack wouldn't show whole"
+    assert slack.context(Client("xoxp-test", lost), "C1", ts(39))["thread_cut"] == "partial", "a thread Slack wouldn't show whole"
     named = ts(70)
-    fs.threads[("C1", named)] = [msg(named, "U2", "Me, can you take step 2?", reply_count=2, thread_ts=named),
+    fs.threads[("C1", named)] = [msg(named, "U2", "Me, can you take step 2?", reply_count=3, thread_ts=named),
                                  msg(ts(69), "U3", "Bo will do it", thread_ts=named),
-                                 msg(ts(68), "U3", "", thread_ts=named, files=[{"id": "F1"}])]
+                                 msg(ts(68), "U3", "", thread_ts=named, files=[{"id": "F1"}]),
+                                 msg(ts(67), "", "", thread_ts=named, username="ci",
+                                     attachments=[{"title": "Build 12 passed", "fallback": "Build 12 passed on main"}])]
     thread = slack.context(Client("xoxp-test", fs), "C1", named)["thread"]
-    assert [(m["to_me"], m["cut"]) for m in thread] == [(True, False), (False, False), (False, True)], \
+    assert [(m["to_me"], m["cut"]) for m in thread] == [(True, False), (False, False), (False, True), (False, False)], \
         "your first name marks a message to you, and a file with no text hides its words"
+    assert thread[3]["text"] == "Build 12 passed\nBuild 12 passed on main", "an app's post reads as its attachment"
 
 
 def test_slack_question_needs_a_question_mark_or_a_mention(fake_slack):

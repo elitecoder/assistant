@@ -25,6 +25,7 @@ import json
 from datetime import datetime
 
 from assistant import feedback, pointers
+from work_queue import triage
 from work_queue.inputs import gmail, outlook
 
 e = html.escape
@@ -499,10 +500,14 @@ def render(snap: dict) -> tuple[str, dict]:
                              "Mark it done in Slack once it's handled.",
                              [held_row(r, "What you owe:", found[r["key"]]["note"])
                               for r in quiet if found[r["key"]].get("verdict") == "needs_you"])
-        groups += held_group("unchecked", "Not checked yet", "The check hasn't read these threads, so they stay with "
-                             "you. Each refresh reads more of them, but never a thread Slack gave only part of or one "
-                             "too long to read in full.",
-                             [held_row(r, "Why the rules flagged it:", r["reason"]) for r in quiet if not found[r["key"]]])
+        why_not = {r["key"]: triage.unreadable(r) for r in quiet if not found[r["key"]]}
+        groups += held_group("unreadable", "The check can't read these in full", "Each one stays with you until you "
+                             "read it yourself.",
+                             [held_row(r, "Why:", why_not[r["key"]]) for r in quiet if why_not.get(r["key"])])
+        groups += held_group("unchecked", "Not checked yet", "The check hasn't read these threads yet, so they stay "
+                             "with you. Each refresh reads more of them.",
+                             [held_row(r, "Why the rules flagged it:", r["reason"]) for r in quiet
+                              if r["key"] in why_not and not why_not[r["key"]]])
         unread_html = "".join(f'<div class="ap-urow"><a href="{e(r["link"])}"{NEWTAB}>Open in Slack</a> '
                               f'<span class="meta">{e(r["where"])}</span></div>' for r in unread)
         closable = sum(map(len, by.values()))

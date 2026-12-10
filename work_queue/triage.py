@@ -107,6 +107,13 @@ VERDICTS = ("clear", "aware", "needs_you")
 PROOFS = ("A", "B", "C")
 QUOTE_MAX, NOTE_MAX = 300, 250
 QUOTE_MIN = 8
+UNREADABLE = {
+    "none": "Slack gave no thread for it.",
+    "direct": "It's a direct message outside a thread, so there's no whole thread to read.",
+    "partial": "Slack showed only part of its thread.",
+    "cut": "It has a file, or a post too long to read in full.",
+    "long": "Its thread is longer than the check reads.",
+}
 QUOTE_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
 CALL_OVERHEAD = 14_000
 # A real Sonnet 5.5 call cost 0.0697 USD for 14,800 tokens in and 1,054 out, more than bin/metering.py's price estimate
@@ -170,7 +177,9 @@ For each row return:
 - Who wrote last and how long the thread has been quiet never prove anything is done.
 - In a direct or group message without a thread, the messages after [saved] are the next two days of the
   conversation. They answer the saved message only when they're about it.
-- rule: "A", "B", or "C" for "clear" and "aware": the rule the thread meets; null for "needs_you".
+- rule: "A", "B", or "C" for "clear" and "aware": the rule the thread meets. For "aware", that's the rule it
+  would meet if this person had done the work: usually "B", or "A" for news that asked nothing of them. Null for
+  "needs_you".
 - evidence: for "clear" and "aware", words copied exactly from one message in this row's thread, at most 300
   characters, that prove the rule. For "needs_you", "".
 - note: one plain sentence, at most 30 words. For "clear", what the thread was about. For "aware", what happened
@@ -258,15 +267,20 @@ def day_of(ts) -> str:
     return datetime.fromtimestamp(float(ts)).strftime("%b %-d, %Y")
 
 
-def thread_lines(r: dict) -> list[str] | None:
-    """The quiet save's whole thread as the evidence check reads it, secrets removed. None when there's no thread,
-    Slack gave only part of it, a message was cut, or it's longer than THREAD_CHARS: it isn't checked."""
+def thread_lines(r: dict) -> list[str]:
+    """The quiet save's thread as the evidence check reads it, secrets removed."""
+    return [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100]}, {day_of(m["ts"])}'
+            f'{" [saved]" if m["saved"] else ""}{" [to you]" if m["to_me"] and not m["mine"] else ""}: '
+            f'{scrub(m["text"])}' for m in r.get("thread") or []]
+
+
+def unreadable(r: dict) -> str:
+    """Why the evidence check can't read a quiet save's whole thread, in a sentence, or "" when it can. A save it
+    can't read is never checked, so it stays with you."""
     msgs = r.get("thread") or []
-    lines = [f'{"You" if m["mine"] else scrub(m["who"][:TEXT_MAX])[:100]}, {day_of(m["ts"])}'
-             f'{" [saved]" if m["saved"] else ""}{" [to you]" if m["to_me"] and not m["mine"] else ""}: '
-             f'{scrub(m["text"])}' for m in msgs]
-    whole = msgs and not r.get("thread_cut") and not any(m.get("cut") for m in msgs)
-    return lines if whole and sum(map(len, lines)) <= THREAD_CHARS else None
+    why = ("none" if not msgs else r.get("thread_cut") or ("cut" if any(m.get("cut") for m in msgs) else "")
+           or ("long" if sum(map(len, thread_lines(r))) > THREAD_CHARS else ""))
+    return UNREADABLE[why] if why else ""
 
 
 def plain(text: str) -> str:
@@ -290,10 +304,10 @@ def quiet_items(snap: dict) -> list[dict]:
         if r["group"] == "open" or not readable(r) or not r["link"].startswith("https://") or r["link"] in seen:
             continue
         seen.add(r["link"])
-        if (thread := thread_lines(r)) is None:
+        if unreadable(r):
             continue
         item = {"source": "Slack", "link": r["link"], "where": scrub(r["where"][:TEXT_MAX])[:100],
-                "kind": r["ctx"].get("kind", ""), "thread": thread}
+                "kind": r["ctx"].get("kind", ""), "thread": thread_lines(r)}
         out.append({**item, "hash": digest({k: v for k, v in item.items() if k != "link"})})
     return out
 

@@ -21,9 +21,9 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
   **needs_you** (with what you owe). A quote must be at least 8 characters of
   one message in that save's own thread. Only clear and aware saves can be
   approved, and an approval stands only for the verdict it was given on.
-  Saves you still owe, saves the model hasn't read, direct messages saved
-  outside a thread, and threads it can't read in full are listed without
-  **Approve**. A refresh checks up to 40 saves, and verdicts are cached
+  Saves you still owe and saves the model hasn't read are listed without
+  **Approve**, and so are saves it can't read in full, such as direct
+  messages saved outside a thread, each with the reason. A refresh checks up to 40 saves, and verdicts are cached
   in `$WQ_DATA/evidence-cache.json` until a thread or the check's instructions
   change.
 - Keep every note you emailed yourself under **Needs you** in Gmail, read or

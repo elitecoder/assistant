@@ -91,15 +91,21 @@ def shape(client: Client, m: dict, limit: int = 900) -> dict:
             "ts": m["ts"], "text": client.clean(text)[:limit], "to_me": f"<@{client.me}>" in text}
 
 
+def attached(m: dict) -> str:
+    """The words of a message's attachments, such as an app's post: each one's title and text."""
+    return "\n".join(filter(None, (part for a in m.get("attachments") or []
+                                   for part in (a.get("title"), a.get("text") or a.get("fallback")))))
+
+
 def whole(client: Client, msgs: list[dict], ts: str) -> list[dict]:
     """Every message the evidence check reads, oldest first: `mine` marks yours, `saved` the message you saved,
     `to_me` one that mentions you or your first name, and `cut` one whose words aren't all here: longer than
-    THREAD_TEXT, which is cut, or a file or attachment with no text."""
+    THREAD_TEXT, which is cut, or a file with no text. A message with no text of its own reads as its attachments'."""
     first = (client.me_name or "").split(" ")[0]
     named = re.compile(rf"\b{re.escape(first)}\b", re.I) if first else None
     out = []
     for m in msgs:
-        s = shape(client, m, THREAD_TEXT + 1)
+        s = shape(client, {**m, "text": m.get("text") or attached(m)}, THREAD_TEXT + 1)
         hidden = not s["text"].strip() and bool(m.get("files") or m.get("attachments"))
         out.append({**s, "text": s["text"][:THREAD_TEXT], "cut": len(s["text"]) > THREAD_TEXT or hidden,
                     "to_me": s["to_me"] or bool(named and named.search(s["text"])),
@@ -123,14 +129,14 @@ def context(client: Client, cid: str, ts: str) -> dict:
         replies = client.call("conversations.replies", {"channel": cid, "ts": root, "limit": 200})
         msgs = replies.get("messages") or msgs
     threaded = root != ts or bool(target.get("reply_count"))
-    cut = threaded and (bool(replies.get("has_more")) or not replies.get("messages"))
+    cut = "partial" if threaded and (bool(replies.get("has_more")) or not replies.get("messages")) else ""
     if threaded:
         after = [m for m in msgs if float(m["ts"]) > float(ts)]
     elif ch["kind"] in ("dm", "mpim"):
         window = client.call("conversations.history", {"channel": cid, "oldest": ts, "limit": 20,
                                                        "latest": f"{float(ts) + TWO_DAYS:.6f}"})
         after = sorted((m for m in window.get("messages") or [] if m["ts"] != ts), key=lambda m: float(m["ts"]))
-        cut = True  # a direct message without a thread has no whole thread: the conversation goes on before and after
+        cut = "direct"
     else:
         after = []
     before = [m for m in msgs if float(m["ts"]) < float(ts)] if threaded else []
@@ -178,7 +184,7 @@ def rows(entry: dict, client: Client, now: float) -> list[dict]:
     for item in later(entry):
         cid, ts = item["item_id"], item["ts"]
         rec = context(client, cid, ts)
-        thread, cut = rec.pop("thread", []), rec.pop("thread_cut", False)
+        thread, cut = rec.pop("thread", []), rec.pop("thread_cut", "")
         group, reason = classify(rec, client.me, now, int(entry.get("close_after_days") or 14))
         link = client.permalink(cid, ts, rec.get("thread_ts") or ts)
         row = {"key": f"{cid}:{ts}", "cid": cid, "ts": ts, "group": group, "reason": reason, "link": link,

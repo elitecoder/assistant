@@ -810,8 +810,8 @@ CHECKS = (
     (
         'secrets are removed from a thread before the check reads it',
         'work_queue/triage.py',
-        "f'{scrub(m[\"text\"])}' for m in msgs]",
-        "f'{m[\"text\"]}' for m in msgs]",
+        "f'{scrub(m[\"text\"])}' for m in r.get(\"thread\") or []]",
+        "f'{m[\"text\"]}' for m in r.get(\"thread\") or []]",
         'tests/test_work_queue_triage.py::test_secrets_are_removed_from_a_thread_before_the_check_reads_it',
     ),
     (
@@ -873,9 +873,9 @@ CHECKS = (
     (
         'a thread that can\'t be read whole isn\'t checked',
         'work_queue/triage.py',
-        '    whole = msgs and not r.get("thread_cut") and not any(m.get("cut") for m in msgs)\n',
-        '    whole = msgs\n',
-        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you',
+        '        if unreadable(r):\n            continue\n',
+        '',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
     ),
     (
         'a thread with more replies than Slack gave is cut',
@@ -978,8 +978,8 @@ CHECKS = (
     (
         'a direct message without a thread isn\'t checked',
         'work_queue/inputs/slack.py',
-        '        cut = True  #',
-        '        cut = bool(window.get("has_more"))  #',
+        '        cut = "direct"\n',
+        '        cut = ""\n',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
     (
@@ -992,8 +992,8 @@ CHECKS = (
     (
         'only a thread can be cut short by Slack',
         'work_queue/inputs/slack.py',
-        '    cut = threaded and (',
-        '    cut = (',
+        '"partial" if threaded and (',
+        '"partial" if (',
         'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
     (
@@ -1051,6 +1051,48 @@ CHECKS = (
         '"proof": proof_of(found[r["key"]])',
         '"proof": ""',
         'tests/test_work_queue_triage.py::test_a_quiet_save_is_offered_to_clear_only_with_proof',
+    ),
+    (
+        'a thread Slack showed only part of can\'t be read',
+        'work_queue/triage.py',
+        'r.get("thread_cut") or ("cut"',
+        '("cut"',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
+    ),
+    (
+        'a thread with a message the check can\'t read in full can\'t be read',
+        'work_queue/triage.py',
+        '("cut" if any(m.get("cut") for m in msgs) else "")',
+        '""',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
+    ),
+    (
+        'a thread longer than the check reads can\'t be read',
+        'work_queue/triage.py',
+        '("long" if sum(map(len, thread_lines(r))) > THREAD_CHARS else "")',
+        '""',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
+    ),
+    (
+        'the page lists the saves the check can\'t read, with the reason',
+        'work_queue/page.py',
+        '[held_row(r, "Why:", why_not[r["key"]]) for r in quiet if why_not.get(r["key"])]',
+        '[]',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
+    ),
+    (
+        'a save the check can\'t read isn\'t listed as waiting to be checked',
+        'work_queue/page.py',
+        'if r["key"] in why_not and not why_not[r["key"]]])',
+        'if r["key"] in why_not])',
+        'tests/test_work_queue_triage.py::test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason',
+    ),
+    (
+        'an app\'s post reads as its attachment',
+        'work_queue/inputs/slack.py',
+        '{**m, "text": m.get("text") or attached(m)}',
+        'm',
+        'tests/test_work_queue_inputs.py::test_a_thread_slack_gives_only_part_of_is_marked_cut',
     ),
     (
         'a recently active Slack save stays open',

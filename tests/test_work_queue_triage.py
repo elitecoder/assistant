@@ -2040,23 +2040,31 @@ def test_a_stop_during_the_check_keeps_the_verdicts_it_has(wq):
     assert [len(b) for b in model.of("evidence")] == [1] and len(tri["evidence"]) == len(rows)
 
 
-def test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you(wq):
+def test_a_thread_that_cant_be_read_whole_isnt_checked_and_stays_with_you_with_the_reason(wq, monkeypatch):
     fits = [said("Ana", "Root " + "r" * 5000, T1, saved=True), said("Bo", "x" * 5000, T2),
             said("Me", "Done, shipped it.", T3, mine=True)]
     long = [*fits, said("Cy", "y" * 3000, T3)]
     rows = [quiet_row("fits", thread=fits), quiet_row("long", thread=long),
-            {**quiet_row("partial"), "thread_cut": True},
+            {**quiet_row("partial"), "thread_cut": "partial"}, {**quiet_row("direct"), "thread_cut": "direct"},
             quiet_row("cut", thread=[{**said("Ana", "z" * 100, T1, saved=True), "cut": True}]),
             quiet_row("none", thread=[])]
-    assert sum(map(len, triage.thread_lines(rows[0]))) <= triage.THREAD_CHARS
-    assert [triage.thread_lines(r) for r in rows[1:]] == [None] * 4
-    model = Model(evidence=answers({"shipped": CLEAR, "z": CLEAR}))
-    tri, html = triaged(snap(slack=rows), model)
+    assert sum(map(len, triage.thread_lines(rows[0]))) <= triage.THREAD_CHARS and triage.unreadable(rows[0]) == ""
+    assert [triage.unreadable(r) for r in rows[1:]] == [triage.UNREADABLE[k] for k in
+                                                        ("long", "partial", "direct", "cut", "none")]
+    assert [i["link"] for i in triage.quiet_items(snap(slack=rows))] == [rows[0]["link"]], \
+        "a save the check can't read is never sent to the model"
+    monkeypatch.setattr(triage, "MAX_EVIDENCE", 1)
+    model = Model(evidence=answers({"shipped": CLEAR}))
+    tri, html = triaged(snap(slack=[*rows, quiet_row("later", thread=[said("Ana", "Later ask", T1, saved=True)])]), model)
     assert [i["thread"][0][:12] for b in model.of("evidence") for i in b] == [f"Ana, {on(T1)}"[:12]]
     assert tri["evidence"] == {rows[0]["link"]: CLEAR}
+    unread = html[html.index('data-group="unreadable"'):html.index('data-group="unchecked"')]
+    for row in rows[1:]:
+        assert f'<div class="ap-hrow" data-key="{row["key"]}">' in unread
+        assert f"<b>Why:</b> {page.e(triage.unreadable(row))}" in unread
     waiting = html[html.index('data-group="unchecked"'):]
-    assert all(f'<div class="ap-hrow" data-key="{k}">' in waiting for k in ("long", "partial", "cut", "none"))
-    assert "never a thread Slack gave only part of or one too long to read in full" in waiting
+    assert '<div class="ap-hrow" data-key="later">' in waiting and 'data-key="long"' not in waiting, \
+        "a save the check can't read isn't waiting to be checked"
 
 
 def test_secrets_are_removed_from_a_thread_before_the_check_reads_it(wq):

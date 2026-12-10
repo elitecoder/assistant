@@ -243,9 +243,10 @@ its error at the top of the page, and the other sources still render.
   Only saves it found proof for can be approved: **Done, or nothing was
   asked**, with the rule and a quote from the thread, and **Worth knowing
   first**, with what happened, who did it, and a quote from the thread. **Still
-  needs you** lists what you owe in each thread it found open, and **Not
-  checked yet** lists the saves it hasn't read, including threads it can't
-  read in full; neither has **Approve**. See
+  needs you** lists what you owe in each thread it found open, **The check
+  can't read these in full** lists the saves it never checks, each with the
+  reason, and **Not checked yet** lists the saves it hasn't read yet; none of
+  them has **Approve**. See
   [The evidence check](#the-evidence-check).
 
 ### Tell Assistant what's wrong
@@ -556,12 +557,14 @@ yet**. A save
 the answer names twice gets no verdict. A save without a verdict is never
 offered: the model hasn't read it yet, its call failed, or Pro mode is off.
 
-A thread the check can't read in full is never sent and stays under **Not
-checked yet**: a direct or group message saved outside a thread (the
-conversation goes on before and after it), a thread Slack gave only part of
-(more than 200 replies, or Slack wouldn't show the whole thread), a message
-longer than the 8,000 characters the scrub reads, a file or attachment with no
-text, or a whole thread longer than 12,000 characters. Secrets are removed first, as for
+A thread the check can't read in full is never sent. It's listed under **The
+check can't read these in full**, with the reason: a direct or group message
+saved outside a thread (the conversation goes on before and after it), a
+thread Slack gave only part of (more than 200 replies, or Slack wouldn't show
+the whole thread), a file with no text, a message longer than the 8,000
+characters the scrub reads, or a whole thread longer than 12,000 characters.
+An app's post with no text of its own reads as its attachments' titles and
+text. Secrets are removed first, as for
 every row.
 
 A refresh checks up to 40 saves, 8 to a call, after the other triage calls;
