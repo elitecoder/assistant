@@ -30,6 +30,7 @@ from work_queue import triage
 
 FENCE = re.compile(r"\nBEGIN UNTRUSTED ROWS ([0-9a-f]{16})\n(.*)\nEND UNTRUSTED ROWS \1\n\Z", re.S)
 VERDICT = {"why": "Ana is waiting on your review.", "disposition": "you", "effort": "Small", "draft": ""}
+OWED = {"verdict": "needs_you", "rule": None, "evidence": "", "note": "You owe Ana a review."}
 
 
 def gh_pr(n: int, title: str = "") -> dict:
@@ -45,18 +46,20 @@ def payload(prompt: str) -> list[dict]:
 
 def kind(prompt: str) -> str:
     return next(k for k, rubric in (("rows", triage.ROWS_RUBRIC), ("start", triage.START_RUBRIC),
-                                    ("changes", triage.CHANGES_RUBRIC)) if prompt.startswith(rubric))
+                                    ("changes", triage.CHANGES_RUBRIC), ("evidence", triage.EVIDENCE_RUBRIC))
+                if prompt.startswith(rubric))
 
 
 class Model:
     """A fake model: answers each kind of prompt from a function of its rows, and keeps every prompt."""
 
-    def __init__(self, rows=None, start=None, changes=None):
+    def __init__(self, rows=None, start=None, changes=None, evidence=None):
         self.prompts: list[str] = []
         self.answer = {
             "rows": rows or (lambda items: {"rows": [{"id": i["id"], **VERDICT} for i in items]}),
             "start": start or (lambda items: {"start": [{"id": i["id"], "reason": f"Start with {i['title']}"} for i in items[:6]]}),
             "changes": changes or (lambda items: {"summary": [{"source": i["source"], "text": f"{i['source']} moved."} for i in items]}),
+            "evidence": evidence or (lambda items: {"rows": [{"id": i["id"], **OWED} for i in items]}),
         }
 
     def __call__(self, prompt: str, timeout: int) -> str:
@@ -91,6 +94,8 @@ if "\\nBEGIN UNTRUSTED ROWS " not in prompt:
     answer = {{}}
 elif prompt.startswith("You triage"):
     answer = {{"rows": [{{"id": r["id"], "why": "A fake verdict.", "disposition": "agent", "effort": "Quick"}} for r in data]}}
+elif prompt.startswith("You check"):
+    answer = {{"rows": [{{"id": r["id"], "verdict": "needs_you", "rule": None, "evidence": "", "note": "A fake owed."}} for r in data]}}
 elif prompt.startswith("You pick"):
     answer = {{"start": [{{"id": r["id"], "reason": "A fake reason."}} for r in data]}}
 else:

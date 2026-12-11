@@ -9,6 +9,35 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 
 ## [Unreleased]
 
+### Changed
+- Offer a quiet Slack save to clear only with proof. The Work queue's rules
+  judged saves by who spoke last and how long a thread was quiet, and offered
+  open promises and unanswered asks for clearing: a review of 255 offered saves
+  found 106 still needed you. In Pro mode, the model now reads each quiet
+  save's whole thread, including attachments and app blocks, with the messages
+  that mention you or use your name marked, and answers
+  **clear** (with the rule and a quote that prove it), **aware** (someone else
+  finished it, and you should know, also with a rule and a quote), or
+  **needs_you** (with what you owe). A quote must be at least 8 characters of
+  one message in that save's own thread, and not in another thread checked in
+  the same call. Only clear and aware saves can be
+  approved, and an approval stands only for the verdict it was given on.
+  Saves you still owe and saves the model hasn't read are listed without
+  **Approve**, and so are saves it can't read in full, such as messages saved
+  outside a thread or threads with a file, each with the reason. A refresh checks up to 40 saves, and verdicts are cached
+  in `$WQ_DATA/evidence-cache.json` until a thread or the check's instructions
+  change.
+- Keep every note you emailed yourself under **Needs you** in Gmail, read or
+  not, including notes from a +tag address, your other linked Gmail account, or
+  your Outlook address. It used to be offered for Trash, and all 37 in a review
+  still needed you. Every other conversation where you sent the last message
+  also stays under **Needs you** instead of being offered for Trash, and says
+  so instead of calling it a note to yourself.
+
+### Removed
+- Remove **Approve all** from every approval group. Each row is approved on its
+  own.
+
 ### Added
 - Add a catch-up for when you return to a Claude session after an idle gap.
   With `ASSISTANT_IDLE_RETURN=1`, your first prompt after an hour or more away

@@ -91,15 +91,16 @@ def test_every_linked_source_renders_into_one_page(wq, mail, fake_slack, calenda
     for lane in ("<h3>Slack ", "<h3>Pull requests ", "<h3>Outlook ", f"<h3>Gmail: {ACCT} "):
         assert lane in html
     assert "All day · Standup" in html and "Can you review?" in html and "Weekly digest" in html
-    assert 'data-group="last"' in html and "Evidence: Me," in html and "Saves that can't be read" in html
+    assert 'data-group="unchecked"' in html and "Why the rules flagged it:" in html and "Saves that can't be read" in html
+    assert 'data-group="clear"' not in html, "without the model's check, no quiet save is offered to clear"
     cands = json.loads(refresh.candidates_path().read_text())
-    assert {c["kind"] for c in cands.values()} == {"slack", "gmail", "unsub", "mail"}
+    assert {c["kind"] for c in cands.values()} == {"gmail", "unsub", "mail"}
     assert [c["url"] for c in cands.values() if c["kind"] == "unsub"] == ["https://list.example/u?id=1"]
     threads = json.loads(refresh.emails_path().read_text())
     assert sorted(t["tid"] for t in threads.values()) == sorted(m.tid for n, m in made.items() if n != "t1b")
     assert {t["account"] for t in threads.values()} == {ACCT} and all(k.startswith("gmail:") for k in threads)
-    slack_cands = [c for c in cands.values() if c["kind"] == "slack"]
-    assert len(slack_cands) == 9 and all(c["link"].startswith("https://acme.slack.com/archives/") for c in slack_cands)
+    unchecked = re.findall(r'<div class="ap-hrow" data-key="[^"]+"><div class="ap-text"><a href="([^"]+)"', html)
+    assert len(unchecked) == 9 and all(link.startswith("https://acme.slack.com/archives/") for link in unchecked)
 
 
 def test_a_failing_source_shows_its_error_and_the_rest_still_render(wq, monkeypatch):
@@ -269,7 +270,7 @@ def test_unsubscribe_offers_only_senders_whose_mail_can_all_go(wq):
     rows = [unsub_mail("x-kept", "x@shop.example", "act"), unsub_mail("x-old", "x@shop.example", "news", "https://shop.example/u"),
             unsub_mail("y-1", "y@news.example", "news", "mailto:u@news.example"),
             unsub_mail("y-2", "y@news.example", "note", "https://news.example/u"),
-            unsub_mail("me", "me@example.com", "self", "https://example.com/u"),
+            unsub_mail("me", "me@example.com", "act", "https://example.com/u"),
             unsub_mail("z", "z@list.example", "shop")]
     html, cands = page.render({"built": "now", "status": [], "gmail": {"me@example.com": rows}})
     unsub = [c for c in cands.values() if c["kind"] == "unsub"]

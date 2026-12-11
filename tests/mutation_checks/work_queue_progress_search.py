@@ -169,23 +169,9 @@ CHECKS = (
         SEARCH,
     ),
     (
-        "Approve all approves only the rows the search shows",
+        "the search recounts Send",
         "work_queue/page.py",
-        "closest('.ap-group').querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone):not(.q-miss)')",
-        "closest('.ap-group').querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone)')",
-        SEARCH,
-    ),
-    (
-        "Approve all counts only the rows the search shows",
-        "work_queue/page.py",
-        "const left=g.querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone):not(.q-miss)').length;",
-        "const left=g.querySelectorAll('.ap-row:not(.applied):not(.approved):not(.kept):not(.em-gone)').length;",
-        SEARCH,
-    ),
-    (
-        "the search recounts Send and Approve all",
-        "work_queue/page.py",
-        ".some(el=>el.offsetParent!==null);agCount(typed);apCounts()}",
+        ".some(el=>el.offsetParent!==null);agCount(typed)}",
         ".some(el=>el.offsetParent!==null)}",
         SEARCH,
     ),
@@ -213,7 +199,7 @@ CHECKS = (
     (
         "a search keeps the Apply bar's message",
         "work_queue/page.py",
-        ";agCount(typed);apCounts()}",
+        ";agCount(typed)}",
         ";agCount(typed);renderAp()}",
         SEARCH,
     ),
@@ -227,8 +213,8 @@ CHECKS = (
     (
         "a repaint keeps Select all ticked",
         "work_queue/page.py",
-        ";agCount(typed);apCounts()}",
-        ";agCount(true);apCounts()}",
+        ";agCount(typed)}",
+        ";agCount(true)}",
         SEARCH,
     ),
     (
@@ -248,8 +234,15 @@ CHECKS = (
     (
         "a save that can't be read is searched by where it is",
         "work_queue/page.py",
+        ".ap-row, .ap-hrow, .ap-urow, .ag-row'",
+        ".ap-row, .ap-hrow, .ag-row'",
+        SEARCH,
+    ),
+    (
+        "a Slack save that stays with you is searched",
+        "work_queue/page.py",
+        ".ap-row, .ap-hrow, .ap-urow, .ag-row'",
         ".ap-row, .ap-urow, .ag-row'",
-        ".ap-row, .ag-row'",
         SEARCH,
     ),
     (

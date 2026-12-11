@@ -161,7 +161,7 @@ def row_groups(snap: dict, cands: dict) -> list[list[str]]:
     Open list rows go by their link (a Slack row also by its channel and time, which it is approved by once it
     closes); an email goes by its mark key, and by its link while it is on the Open list, and by its own key while it
     waits for approval; every approval candidate goes by its candidate key. Rows the page can neither send nor mark
-    (Slack saves that can't be read, calendar events) get none."""
+    (Slack saves that can't be read, quiet Slack saves that aren't approval candidates, calendar events) get none."""
     def web(link):
         return [link] if isinstance(link, str) and link.startswith("https://") else []
     groups = [[r["key"], *web(r["link"])] for r in snap.get("slack") or [] if r["group"] == "open"]
@@ -223,7 +223,7 @@ def refresh_once(transport, now, model, trace: str, tally: dict) -> list[dict]:
         except Exception as exc:  # noqa: BLE001 — a triage bug never holds back the page; the traceback goes to the log
             traceback.print_exc()
             snap["triage"] = paid(snap, f"triage stopped on an unexpected error ({type(exc).__name__})")
-        write_page(snap)
+        stamp_traces(snap, write_page(snap))
     errors = [s for s in snap["status"] if s["state"] == "error"]
     config.write_json(status_path(), {"running": False, "finished": now_iso(),
                                       "error": "; ".join(f"{s['name']}: {s['detail']}" for s in errors)})

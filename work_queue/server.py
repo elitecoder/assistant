@@ -824,7 +824,7 @@ def run_apply() -> None:
     error = ""
     try:
         cands = config.read_json(refresh.candidates_path(), {})
-        decisions = config.read_json(path("decisions.json"), {})
+        decisions = standing(config.read_json(path("decisions.json"), {}), cands)
         applied = config.read_json(applied_file, {})
         away = hidden_rows()
         for key, d in decisions.items():
@@ -882,11 +882,24 @@ def start_refresh():
     return 202, {"started": True}
 
 
+def standing(decisions: dict, cands: dict) -> dict:
+    """The decisions that still stand. An approval of a Slack save stands only for the proof it was given on, the
+    evidence check's verdict: a new or changed verdict, an approval from before proofs, or a candidate with no proof
+    (a page built before the check) starts undecided."""
+    def stands(k: str, v: dict) -> bool:
+        cand = cands.get(k) or {}
+        return (v.get("decision") != "approve" or cand.get("kind") != "slack"
+                or bool(cand.get("proof")) and cand.get("proof") == v.get("proof"))
+    return {k: v for k, v in decisions.items() if stands(k, v)}
+
+
 def decide(body: dict):
     keys, decision = body.get("keys"), body.get("decision")
     cands = config.read_json(refresh.candidates_path(), {})
     if decision not in ("approve", "keep", "undo", "clear") or not isinstance(keys, list) or not all(k in cands for k in keys):
         return 400, {"error": "unknown key or decision"}
+    if decision == "approve" and any(cands[k]["kind"] == "slack" and not cands[k].get("proof") for k in keys):
+        return 409, {"error": "This page was built before the evidence check. Select Refresh, then approve."}
     decisions_file = path("decisions.json")
     with lock:
         d = config.read_json(decisions_file, {})
@@ -894,9 +907,9 @@ def decide(body: dict):
             if decision == "clear":
                 d.pop(k, None)
             else:
-                d[k] = {"decision": decision, "at": now()}
+                d[k] = {"decision": decision, "at": now(), **({"proof": cands[k]["proof"]} if "proof" in cands[k] else {})}
         config.write_json(decisions_file, d)
-    return 200, {"decisions": d}
+    return 200, {"decisions": standing(d, cands)}
 
 
 def start_apply():
@@ -1069,7 +1082,8 @@ def why_of(query: str) -> dict:
 
 def state() -> dict:
     queued = queued_view()
-    return {"decisions": config.read_json(path("decisions.json"), {}), "applied": config.read_json(path("applied.json"), {}),
+    decisions = standing(config.read_json(path("decisions.json"), {}), config.read_json(refresh.candidates_path(), {}))
+    return {"decisions": decisions, "applied": config.read_json(path("applied.json"), {}),
             "status": config.read_json(path("apply-status.json"), {}), "sent": sorted(queued), "queued": queued,
             "marks": config.read_json(path("marks.json"), {}), "mail": read_map("mail-actions.json"),
             "checks": read_map("ready-checks.json"), "refresh": refresh_state(), "feedback": feedback.views(),

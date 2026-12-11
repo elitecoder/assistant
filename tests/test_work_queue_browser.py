@@ -290,8 +290,9 @@ SAVE_KEY = "C0123456789:1700000000.000100"
 
 def slack_page(wq) -> None:
     """One Slack save that is marked done, with a reopen approved."""
-    write_page({"built": "now", "slack": [{**slack_row(SAVE_KEY, "last", 1), "cid": "C0123456789", "ts": "1700000000.000100"}],
-                "status": [{"name": "Slack", "state": "ok", "detail": "read 1 item"}]})
+    save = {**slack_row(SAVE_KEY, "last", 1), "cid": "C0123456789", "ts": "1700000000.000100"}
+    write_page({"built": "now", "slack": [save], "status": [{"name": "Slack", "state": "ok", "detail": "read 1 item"}],
+                "triage": {**triage.empty(), "evidence": checked([save])}})
     decided = "2026-11-02T10:00:00+00:00"
     config.write_json(wq.data / "decisions.json", {SAVE_KEY: {"decision": "undo", "at": decided}})
     config.write_json(wq.data / "applied.json", {SAVE_KEY: {"status": "done", "verified": False, "at": decided,
@@ -491,6 +492,14 @@ def say(who: str, words: str) -> dict:
     return {"who": who, "ts": str(NOW_MS // 1000), "text": words}
 
 
+CLEARED = {"verdict": "clear", "rule": "A", "evidence": "Me: done", "note": "Ana asked you to look, and you did."}
+
+
+def checked(rows: list[dict], verdict: dict = CLEARED) -> dict:
+    """The model's evidence verdicts for the quiet saves among `rows`."""
+    return {r["link"]: verdict for r in rows if r["group"] not in ("open", "unread")}
+
+
 def slack_row(key: str, group: str, n: int) -> dict:
     return {"key": key, "group": group, "title": f"Save {key}", "who": "Ana", "when": "Nov 2", "cid": "C1", "ts": f"{n}.1",
             "link": f"https://acme.slack.com/archives/C1/p{n}", "reason": "You had the last word.", "evidence": "Me: done",
@@ -514,6 +523,7 @@ def rich_snapshot() -> dict:
     slack = [slack_row("s-open", "open", 1), slack_row("s-done-v", "last", 2), slack_row("s-done-nv", "last", 3),
              slack_row("s-undone", "moved", 4), slack_row("s-undo", "moved", 5), slack_row("s-gone", "last", 7),
              {**slack_row("s-unread", "unread", 6), "ctx": {"error": "gone"}}]
+    owed, waits = slack_row("s-owed", "promise", 8), slack_row("s-wait", "stale", 9)
     outlook = [outlook_mail("o-act", "act", "ana@example.com", "Can you review?"), outlook_mail("o-read", "read", "", ""),
                outlook_mail("a1", "gh", "longsender@example.com", "Hi"), outlook_mail("b1", "bulk", "same@example.com", "Same"),
                outlook_mail("b2", "bulk", "same@example.com", "Same")]
@@ -522,8 +532,12 @@ def rich_snapshot() -> dict:
                                              "g-keep", "g-undo-done", "g-undo")]
     gmail += [gmail_row("g-shop", "shop"), gmail_row("u-a", "note", "a@promo.example", "https://promo.example/a"),
               gmail_row("u-b", "note", "b@promo.example", "https://promo.example/b")]
-    return {"built": "Nov 18, 9:00 AM", "github": [pr(n) for n in range(1, 18)], "slack": slack, "outlook": outlook,
-            "triage": {"rows": {pr(n)["link"]: AGENT for n in range(1, 11)}, "start": [], "changes": None, "waiting": 0, "skipped": 0, "note": "", "failed": []},
+    evidence = {**checked(slack), owed["link"]: {"verdict": "needs_you", "rule": None, "evidence": "",
+                                                 "note": "You promised Ana the freeze plan."}}
+    return {"built": "Nov 18, 9:00 AM", "github": [pr(n) for n in range(1, 18)], "slack": [*slack, owed, waits],
+            "outlook": outlook,
+            "triage": {"rows": {pr(n)["link"]: AGENT for n in range(1, 11)}, "start": [], "changes": None, "waiting": 0,
+                       "skipped": 0, "note": "", "failed": [], "evidence": evidence},
             "gmail": {"me@example.com": gmail}, "calendar": [{"when": "9:00 AM", "title": "Standup", "account": "me@example.com",
                                                              "declined": False, "link": "https://calendar.google.com/e1"}],
             "status": [{"name": "GitHub", "state": "ok", "detail": "read 17 items"},
@@ -599,9 +613,8 @@ def test_the_page_shows_every_saved_state(site, wq, monkeypatch):
         assert text(tab, "#ap-count") == "1 approved, 1 to reopen"
         assert not tab.locator("#ap-apply").is_disabled()
         assert text(tab, "#ap-msg") == "Last run: 2 of 3 verified · Gmail: quota"
-        assert text(tab, '.ap-group[data-group="gmail-shop"] .ap-all') == "All decided"
-        assert tab.locator('.ap-group[data-group="gmail-shop"] .ap-all').is_disabled()
-        assert text(tab, '.ap-group[data-group="gmail-news"] .ap-all') == "Approve all 4"
+        assert tab.locator(".ap-all").count() == 0 and "Approve all" not in tab.content(), \
+            "every row is approved on its own"
         assert text(tab, "#mq-q") == "Approve emails below to build your search." and tab.locator("#mq-copy").is_disabled()
         assert tab.locator("#email").is_visible() and not tab.locator("#open-list").is_visible()
         tab.evaluate("location.hash = '#all'")
@@ -634,8 +647,8 @@ def test_the_page_shows_every_saved_state(site, wq, monkeypatch):
         assert tab.evaluate("navigator.clipboard.readText()") == 'subject:"Hi"'
         tab.locator('.ap-row[data-key="b1"] .ap-clear').click()
         wait_text(tab, '.ap-row[data-key="b1"] .ap-status', "")
-        tab.locator('.ap-group[data-group="gmail-news"] .ap-all').click()
-        wait_text(tab, "#ap-count", "5 approved, 1 to reopen")
+        tab.locator('.ap-row[data-key="g-plain"] .ap-ok').click()
+        wait_text(tab, "#ap-count", "2 approved, 1 to reopen")
         assert json.loads((wq.data / "decisions.json").read_text())["g-plain"]["decision"] == "approve"
         tab.route("**/api/decide", lambda route: route.abort())
         tab.locator('.ap-row[data-key="g-keep"] .ap-ok').click()
@@ -1524,6 +1537,33 @@ def press_slash(tab, **mods) -> None:
     tab.evaluate("m => document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true, ...m}))", mods)
 
 
+def test_a_long_model_note_wraps_on_a_phone_in_every_slack_saves_group(site, wq):
+    url = "https://example.atlassian.net/wiki/spaces/ENG/pages/123456789/" + "a-very-long-page-name-" * 6
+    cleared, owed = slack_row("s-long", "last", 2), slack_row("s-owe-long", "promise", 3)
+    evidence = {cleared["link"]: {**CLEARED, "note": "Ana posted " + url},
+                owed["link"]: {"verdict": "needs_you", "rule": None, "evidence": "", "note": "You owe Bo " + url}}
+    write_page({"built": "now", "slack": [cleared, owed, slack_row("s-wait", "stale", 4)],
+                "status": [{"name": "Slack", "state": "ok", "detail": "read 3 items"}],
+                "triage": {**triage.empty(), "evidence": evidence}})
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 900})
+        cov = Coverage(tab)
+        errors = []
+        tab.on("pageerror", lambda exc: errors.append(str(exc)))
+        tab.goto(site + "#slack-saves")
+        tab.wait_for_selector('#tabs .tab.on[data-t="slack-saves"]')
+        tab.evaluate("document.querySelectorAll('#slack-saves details').forEach(d => d.open = true)")
+        notes = tab.evaluate("[...document.querySelectorAll('#slack-saves .ap-why')].map(n => [n.closest('[data-key]')"
+                             ".dataset.key, n.scrollWidth <= n.clientWidth, n.getBoundingClientRect().right <= innerWidth])")
+        assert sorted(k for k, *_ in notes) == ["s-long", "s-owe-long", "s-wait"]
+        assert all(fits and inside for _, fits, inside in notes), notes
+        no_sideways_scroll(tab)
+        assert errors == []
+        cov.snap()
+        browser.close()
+
+
 def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a_tab_switch(site, wq):
     seed(wq)
     with sync_playwright() as pw:
@@ -1598,16 +1638,9 @@ def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a
         tab.locator("#tab-search").fill("zebrafish")
         assert shown(tab, "#mailbox .pr-row, #mailbox .ap-row") == [], "what you told Assistant isn't searched"
         tab.locator("#tab-search").fill("")
-        news = '#mailbox details[data-group="gmail-news"] .ap-all'
-        many = text(tab, news)
         tab.evaluate("$('ap-msg').textContent = 'Not saved: 500'")
         tab.locator("#tab-search").fill("g-plain")
         assert text(tab, "#ap-msg") == "Not saved: 500", "a search keeps the Apply bar's message"
-        assert many != "Approve all 1" and text(tab, news) == "Approve all 1", "Approve all counts only the rows shown"
-        tab.locator(news).click()
-        assert wait_for(lambda: json.loads((wq.data / "decisions.json").read_text()).get("g-plain", {}).get("decision") == "approve")
-        decided = json.loads((wq.data / "decisions.json").read_text())
-        assert all(k not in decided for k in ("g-err", "g-undone")), "rows the search hid stay undecided"
         tab.locator("#tab-search").fill("")
         tab.dispatch_event("#tab-search", "input")
         section = '#mailbox details[data-group="gmail-shop"]'
@@ -1628,6 +1661,14 @@ def test_slash_searches_the_tab_you_are_on_by_row_text_and_clears_on_escape_or_a
         assert tab.locator(".ap-unread .ap-urow").first.is_visible(), "a save that can't be read is found by where it is"
         tab.locator("#tab-search").fill("open in slack")
         assert tab.locator(".ap-unread").is_hidden(), "its Open in Slack link isn't searched"
+        tab.locator("#tab-search").fill("freeze plan")
+        assert tab.locator('.ap-held[data-group="needs-you"] .ap-hrow[data-key="s-owed"]').is_visible(), \
+            "a save you still owe is found by what you owe"
+        assert tab.locator('.ap-held[data-group="unchecked"]').is_hidden()
+        tab.locator("#tab-search").fill("")
+        assert tab.locator(".ap-hrow .ap-ok, .ap-hrow input").count() == 0, "a save that stays with you has no Approve"
+        assert sorted(tab.evaluate("[...document.querySelectorAll('#slack-saves .ap-row')].map(r => r.dataset.key)")) == [
+            "s-done-nv", "s-done-v", "s-gone", "s-undo", "s-undone"], "only the saves the check cleared can be approved"
         tab.set_viewport_size({"width": 390, "height": 900})
         no_sideways_scroll(tab)
         assert errors == []
@@ -1846,10 +1887,9 @@ def test_email_rows_send_snooze_archive_mark_read_undo_and_stay_out_of_approvals
         assert tab.locator(em("o-act3")).is_hidden() and tab.locator(em("o-del1")).is_hidden()
         assert tab.locator(f'.sf-row[data-mk="{mk("o-act3")}"]').get_attribute("class").count("is-hidden") == 1
 
-        # Approvals leave hidden email out.
+        # An approved email you hide drops out of the approval count and the Outlook search.
         tab.locator('#email .ap-group[data-group="mail-gh"] > summary').click()
-        assert text(tab, '.ap-group[data-group="mail-gh"] .ap-all') == "Approve all 1"
-        tab.locator('.ap-group[data-group="mail-gh"] .ap-all').click()
+        tab.locator(f"{em('o-del2')} .ap-ok").click()
         wait_text(tab, f"{em('o-del2')} .ap-status", "Approved: in your Outlook search")
         assert {k for k, d in json.loads((wq.data / "decisions.json").read_text()).items()} == {"o-del2"}
         assert text(tab, "#mq-q") == 'subject:"Mail o-del2"'

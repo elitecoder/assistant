@@ -158,9 +158,9 @@ CHECKS = (
     (
         "a refresh gives each row an id",
         "work_queue/refresh.py",
-        "    stamp_traces(snap, write_page(snap))\n",
-        "    write_page(snap)\n",
-        T + "test_a_refresh_mints_an_id_for_each_new_row_and_keeps_it_across_refreshes_and_a_new_title",
+        "    stamp_traces(snap, write_page(snap))\n    if pro:\n",
+        "    write_page(snap)\n    if pro:\n",
+        "tests/test_work_queue_triage.py::test_a_refresh_gives_rows_their_ids_before_the_model_is_asked",
     ),
     (
         "a registry that can't be used never stops a refresh",

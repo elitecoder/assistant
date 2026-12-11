@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 
 import pytest
@@ -193,8 +194,8 @@ def test_a_save_apply_marks_stops_waiting_to_be_tried_again(wq, now):
     hold_for_retry(wq, now, key2(TS2), TS2)
     slack_answers(wq, {SAVE: DONE})
     from work_queue import refresh as refresher
-    config.write_json(refresher.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1}})
-    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT}})
+    config.write_json(refresher.candidates_path(), {SAVE: {"kind": "slack", "cid": CID, "ts": TS1, "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT, "proof": "p1"}})
     server.run_apply()
     assert list(held(wq)) == [key2(TS2)]
 
@@ -510,9 +511,8 @@ def test_a_refresh_forgets_a_held_save_that_is_no_longer_on_the_later_list_but_n
     monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-test")
     wq.sources({"slack": ENTRY})
     refresh.run(transport=fake_slack._transport, now=NOW)
-    on_the_list = next(c for c in json.loads(refresh.candidates_path().read_text()).values() if c["kind"] == "slack")
-    key = f"{on_the_list['cid']}:{on_the_list['ts']}"
-    for k, cid, ts in ((key, on_the_list["cid"], on_the_list["ts"]), (SAVE, CID, TS1)):
+    key = re.search(r'<div class="ap-hrow" data-key="([^"]+)"', refresh.site_path().read_text()).group(1)
+    for k, cid, ts in ((key, *key.split(":")), (SAVE, CID, TS1)):
         held_saves.hold({k: ({"cid": cid, "ts": ts, "at": SENT}, "x")}, T0)
     refresh.run(transport=fake_slack._transport, now=NOW)
     assert list(held(wq)) == [key], "the one Slack no longer lists is dropped"

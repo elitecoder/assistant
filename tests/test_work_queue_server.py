@@ -411,7 +411,7 @@ def test_the_server_stops_on_its_own_soon_after_pro_mode_turns_off(wq, monkeypat
 
 
 def test_decide_records_and_clears_decisions_for_known_rows_only(wq):
-    config.write_json(refresh.candidates_path(), {"k1": {"kind": "gmail"}, "k2": {"kind": "slack"}})
+    config.write_json(refresh.candidates_path(), {"k1": {"kind": "gmail"}, "k2": {"kind": "slack", "proof": "p1"}})
     assert server.decide({"keys": ["k1", "k2"], "decision": "approve"})[1]["decisions"]["k2"]["decision"] == "approve"
     assert set(server.decide({"keys": ["k1"], "decision": "clear"})[1]["decisions"]) == {"k2"}
     assert server.decide({"keys": ["nope"], "decision": "approve"})[0] == 400
@@ -464,8 +464,10 @@ def test_apply_trashes_gmail_unsubscribes_and_marks_slack_then_verifies(wq, mail
         "g9": {"kind": "gmail", "account": ACCT, "msg_ids": [m9.mid]},
         "u1": {"kind": "unsub", "url": base + "/ok"}, "u2": {"kind": "unsub", "url": base + "/no"},
         "u3": {"kind": "unsub", "url": f"http://127.0.0.1:{closed_port()}/x"}, "u4": {"kind": "unsub", "url": base + "/ok"},
-        "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000002"}, "m1": {"kind": "mail"}, "kept": {"kind": "gmail"}})
-    config.write_json(wq.data / "decisions.json", {k: {"decision": "approve", "at": AT} for k in ("g1", "g2", "u1", "u2", "u3", "s1", "m1", "gone")}
+        "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000002", "proof": "p1"}, "m1": {"kind": "mail"},
+        "kept": {"kind": "gmail"}})
+    config.write_json(wq.data / "decisions.json", {k: {"decision": "approve", "at": AT, "proof": "p1"}
+                                                   for k in ("g1", "g2", "u1", "u2", "u3", "s1", "m1", "gone")}
                       | {"g9": {"decision": "undo", "at": AT}, "u4": {"decision": "undo", "at": AT}, "kept": {"decision": "keep"}})
     config.write_json(wq.data / "applied.json", {"g9": {"status": "done"}, "u4": {"status": "done"}})
     server.run_apply()
@@ -498,10 +500,12 @@ def test_apply_skips_rows_already_in_the_state_asked_for_and_reports_what_it_rea
         "g2": {"kind": "gmail", "account": ACCT, "msg_ids": [m2.mid]},
         "g3": {"kind": "gmail", "account": ACCT, "msg_ids": [m3.mid]},
         "g4": {"kind": "gmail", "account": ACCT, "msg_ids": [m4.mid]},
-        "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001"}, "s2": {"kind": "slack", "cid": "C0000000002", "ts": "1700000002.000002"}})
+        "s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001", "proof": "p1"},
+        "s2": {"kind": "slack", "cid": "C0000000002", "ts": "1700000002.000002", "proof": "p2"}})
     config.write_json(wq.data / "decisions.json", {
         "g1": {"decision": "approve", "at": AT}, "g2": {"decision": "approve", "at": AT}, "g3": {"decision": "undo"},
-        "g4": {"decision": "undo", "at": AT}, "s1": {"decision": "approve", "at": AT}, "s2": {"decision": "undo", "at": AT}})
+        "g4": {"decision": "undo", "at": AT}, "s1": {"decision": "approve", "at": AT, "proof": "p1"},
+        "s2": {"decision": "undo", "at": AT}})
     config.write_json(wq.data / "applied.json", {
         "g1": {"status": "done", "verified": True, "at": "before"}, "g3": {"status": "undone", "at": "before"},
         "g4": {"status": "done"}, "s1": {"status": "done", "at": "before"}, "s2": {"status": "done"}})
@@ -591,8 +595,9 @@ def test_unsubscribe_never_follows_a_redirect(wq, monkeypatch):
 
 
 def test_a_slack_apply_failure_marks_every_save_failed(wq):
-    config.write_json(refresh.candidates_path(), {"s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001"}})
-    config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT}})
+    config.write_json(refresh.candidates_path(), {"s1": {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001",
+                                                         "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT, "proof": "p1"}})
     server.run_apply()
     assert json.loads((wq.data / "applied.json").read_text())["s1"]["error"].startswith("Slack isn't linked.")
     (wq.home / ".assistant/work-queue").mkdir(parents=True)
@@ -606,6 +611,27 @@ def test_a_slack_apply_failure_marks_every_save_failed(wq):
     fake_tool(wq.bin, "uv", [("apply", {"ok": False})])
     server.run_apply()
     assert json.loads((wq.data / "applied.json").read_text())["s1"]["error"] == "Slack apply failed"
+
+
+def test_an_approval_stands_only_for_the_proof_it_was_given_on(wq):
+    cand = {"kind": "slack", "cid": "C0000000001", "ts": "1700000001.000001", "link": "https://x.slack.com/a", "proof": "p1"}
+    config.write_json(refresh.candidates_path(), {"s1": cand, "g1": {"kind": "gmail"}})
+    config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT}, "g1": {"decision": "keep", "at": AT}})
+    assert set(server.state()["decisions"]) == {"g1"}, "an approval from before proofs starts undecided"
+    server.run_apply()
+    assert "s1" not in config.read_json(wq.data / "applied.json", {}), "and isn't applied"
+    assert (server.decide({"keys": ["s1"], "decision": "approve"})[1]["decisions"].get("s1") or {}).get("proof") == "p1"
+    assert set(server.state()["decisions"]) == {"g1", "s1"}
+    server.run_apply()
+    assert json.loads((wq.data / "applied.json").read_text())["s1"]["error"].startswith("Slack isn't linked.")
+    config.write_json(refresh.candidates_path(), {"s1": {**cand, "proof": "p2"}, "g1": {"kind": "gmail"}})
+    assert set(server.state()["decisions"]) == {"g1"}, "a new verdict asks you again"
+    assert server.decide({"keys": ["g1"], "decision": "keep"})[1]["decisions"] == {"g1": server.state()["decisions"]["g1"]}
+    config.write_json(refresh.candidates_path(), {"s1": {k: v for k, v in cand.items() if k != "proof"}})
+    config.write_json(wq.data / "decisions.json", {"s1": {"decision": "approve", "at": AT}})
+    assert server.state()["decisions"] == {}, "a page built before the check offers nothing to apply"
+    assert server.decide({"keys": ["s1"], "decision": "approve"}) == (409, {
+        "error": "This page was built before the evidence check. Select Refresh, then approve."}), "and says so"
 
 
 def test_apply_runs_once_at_a_time(wq, monkeypatch):
@@ -1094,8 +1120,9 @@ def test_a_save_slack_no_longer_has_is_recorded_once_and_never_retried(wq):
     assert wait_for(worker_done)
     server.queue_save("C0123456789", "1700000000.000100")
     assert wait_for(worker_done)
-    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": "C0123456789", "ts": "1700000000.000100"}})
-    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT}})
+    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": "C0123456789", "ts": "1700000000.000100",
+                                                       "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT, "proof": "p1"}})
     server.run_apply()
     assert len(calls(wq.bin, "uv")) == 1, "neither a second send nor Apply asks Slack again"
     config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "undo", "at": AT}})
@@ -1109,8 +1136,9 @@ def test_any_other_slack_error_stays_an_error_and_apply_tries_it_again(wq):
     assert wait_for(lambda: applied(wq).get(SAVE)) == {"status": "error", "error": "ratelimited", "at": "then",
                                                        "sent": True}
     assert wait_for(worker_done)
-    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": "C0123456789", "ts": "1700000000.000100"}})
-    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT}})
+    config.write_json(refresh.candidates_path(), {SAVE: {"kind": "slack", "cid": "C0123456789", "ts": "1700000000.000100",
+                                                       "proof": "p1"}})
+    config.write_json(wq.data / "decisions.json", {SAVE: {"decision": "approve", "at": AT, "proof": "p1"}})
     fake_tool(wq.bin, "uv", [("slack_browser.py apply", {"ok": True, "applied": {
         SAVE: {"status": "done", "verified": True, "at": "later"}}})])
     server.run_apply()
