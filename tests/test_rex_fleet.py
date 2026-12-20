@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import pty
+import re
 import shutil
 import subprocess
 import sys
@@ -100,12 +101,13 @@ def test_the_pulse_starts_a_task_in_rex_and_delivers_the_instruction(rex_home, m
     assert pulse.dispatch_todo("td-1") is True
 
     (ws,) = [w for window in rb.tree()["windows"] for w in window["workspaces"]]
-    assert ws["title"] == "td-1: Fix the flaky test" and ws["ref"] == "workspace:1"
+    ws_ref = ws["ref"]
+    assert ws["title"] == "td-1: Fix the flaky test" and re.fullmatch(r"workspace:[1-9][0-9]{11}", ws_ref)
     task = json.loads(pulse.TODO_PATH.read_text())["items"][0]
-    assert (task["status"], task["dispatchedWs"]) == ("in-progress", "workspace:1")
+    assert (task["status"], task["dispatchedWs"]) == ("in-progress", ws_ref)
     (prompt,) = (home / "spawn-prompts").glob("prompt-dispatch-td-1-*.md")
     instruction = f"Read {prompt} in full and execute every instruction in it."
-    assert f"agent read: {instruction}" in backend(["read-screen", "--workspace", "workspace:1"])
+    assert f"agent read: {instruction}" in backend(["read-screen", "--workspace", ws_ref])
     typed = [json.loads(line) for line in transcript.read_text().splitlines()]
     assert [record["message"]["content"] for record in typed] == [instruction]
 
@@ -128,32 +130,34 @@ def test_a_task_is_not_started_when_rex_is_down(rex_home, monkeypatch):
 
 def test_cmux_send_types_into_a_rex_session_and_logs_it(rex_home):
     home, fake = rex_home
-    fake.add_session("td-2: Stalled work", cwd=str(home / "work"), pid=os.getpid())
-    sent = script(home, "cmux-send.py", "--ws", "workspace:1", "--text", "continue please", "--enter",
+    sid, _, bid = fake.add_session("td-2: Stalled work", cwd=str(home / "work"), pid=os.getpid())
+    ws_ref, surf_ref = rb._stable_ref("workspace", sid), rb._stable_ref("surface", bid)
+    sent = script(home, "cmux-send.py", "--ws", ws_ref, "--text", "continue please", "--enter",
                   "--post-send-wait", "0")
     assert sent.returncode == 0, sent.stdout + sent.stderr
     record = json.loads(sent.stdout)
     surface = rb.tree()["windows"][0]["workspaces"][0]["panes"][0]["surfaces"][0]
     assert (record["outcome"], record["target_ws_title"]) == ("sent", "td-2: Stalled work")
-    assert (record["target_surface_id"], record["target_surface_ref"]) == (surface["id"], "surface:1")
-    assert "agent read: continue please" in backend(["read-screen", "--workspace", "workspace:1"])
+    assert (record["target_surface_id"], record["target_surface_ref"]) == (surface["id"], surf_ref)
+    assert "agent read: continue please" in backend(["read-screen", "--workspace", ws_ref])
 
-    gone = script(home, "cmux-send.py", "--ws", "workspace:9", "--text", "hello", "--post-send-wait", "0")
+    gone = script(home, "cmux-send.py", "--ws", "workspace:999999999999", "--text", "hello", "--post-send-wait", "0")
     assert (gone.returncode, json.loads(gone.stdout)["outcome"]) == (1, "no_terminal_surface")
 
 
 def test_workspace_peek_renderer_receipt_and_memory_seeds_read_rex(rex_home):
     home, fake = rex_home
-    fake.add_session("td-3: A title to show", cwd=str(home / "work"), screen="peeked-line-33")
-    peeked = json.loads(script(home, "tools/workspace-peek.py", "--ws", "workspace:1", "--lines", "20").stdout)
-    assert peeked["surface_ref"] == "surface:1" and "peeked-line-33" in peeked["screen_text"]
-    assert "error" in json.loads(script(home, "tools/workspace-peek.py", "--ws", "workspace:9").stdout)
+    sid, _, bid = fake.add_session("td-3: A title to show", cwd=str(home / "work"), screen="peeked-line-33")
+    ws_ref, surf_ref = rb._stable_ref("workspace", sid), rb._stable_ref("surface", bid)
+    peeked = json.loads(script(home, "tools/workspace-peek.py", "--ws", ws_ref, "--lines", "20").stdout)
+    assert peeked["surface_ref"] == surf_ref and "peeked-line-33" in peeked["screen_text"]
+    assert "error" in json.loads(script(home, "tools/workspace-peek.py", "--ws", "workspace:999999999999").stdout)
 
     page = load("render-assistant-page.py", "render_page_on_rex")
-    assert page._cmux_workspaces()["workspace:1"]["title"] == "td-3: A title to show"
-    assert load("tools/write-receipt.py", "write_receipt_on_rex").cmux_title("workspace:1") == "td-3: A title to show"
+    assert page._cmux_workspaces()[ws_ref]["title"] == "td-3: A title to show"
+    assert load("tools/write-receipt.py", "write_receipt_on_rex").cmux_title(ws_ref) == "td-3: A title to show"
     assert load("tools/memory_seeds.py", "memory_seeds_on_rex")._cmux_workspaces() == {
-        "workspace:1": "td-3: A title to show",
+        ws_ref: "td-3: A title to show",
     }
 
 
@@ -178,8 +182,8 @@ def test_world_scanner_verifies_a_live_agent_session_in_rex(rex_home):
     try:
         now_iso = rb._iso(time.time())
         sid = "aaaaaaaa-1111-2222-3333-444444444444"
-        fake.add_session("notes", cwd=str(home / "work"))
-        fake.add_session(
+        sid1, _, _ = fake.add_session("notes", cwd=str(home / "work"))
+        sid2, _, _ = fake.add_session(
             "td-4: Agent at work", cwd=str(home / "work"), pid=proc.pid,
             resume_records=[{
                 "owner": {"pid": proc.pid, "name": "claude"},
@@ -191,15 +195,16 @@ def test_world_scanner_verifies_a_live_agent_session_in_rex(rex_home):
             }],
             status_records=[{"state": "working", "updated_at": now_iso}],
         )
+        ws1_ref, ws2_ref = rb._stable_ref("workspace", sid1), rb._stable_ref("workspace", sid2)
         scanned = script(home, "world-scanner.py")
         assert scanned.returncode == 0, scanned.stderr
         world = json.loads((home / ".claude" / "cache" / "world.json").read_text())
         by_ref = {ws["ws_ref"]: ws for ws in world["workspaces"]}
-        assert (by_ref["workspace:1"]["title"], by_ref["workspace:2"]["title"]) == ("notes", "td-4: Agent at work")
+        assert (by_ref[ws1_ref]["title"], by_ref[ws2_ref]["title"]) == ("notes", "td-4: Agent at work")
         (session,) = world["live_sessions"]
         assert (session["session_id"], session["provider"], session["pid"]) == (sid, "claude", proc.pid)
-        assert (session["ws_ref"], session["identity_status"]) == ("workspace:2", "verified")
-        assert by_ref["workspace:1"]["surfaces"][0]["session_id"] is None
+        assert (session["ws_ref"], session["identity_status"]) == (ws2_ref, "verified")
+        assert by_ref[ws1_ref]["surfaces"][0]["session_id"] is None
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -216,7 +221,7 @@ def test_busy_ws_and_build_ws_context_read_rex_sessions(rex_home):
     }) + "\n")
 
     fake.add_session("idle-ws", cwd=str(home / "work"))
-    _, _, bid = fake.add_session(
+    sid2, _, bid = fake.add_session(
         "td-5: Observed", cwd=str(home / "work"), pid=os.getpid(),
         screen="Claude Code v9.9.9\n  ⏵⏵ bypass permissions on",
         resume_records=[{
@@ -229,9 +234,9 @@ def test_busy_ws_and_build_ws_context_read_rex_sessions(rex_home):
         }],
         status_records=[{"state": "working", "updated_at": rb._iso(time.time())}],
     )
-    assert busy_ws.busy_refs() == {"workspace:2"}
+    ws2_ref = rb._stable_ref("workspace", sid2)
+    assert busy_ws.busy_refs() == {ws2_ref}
 
-    # Age the transcript and record timestamps past the busy window.
     old = time.time() - 7200
     os.utime(transcript, (old, old))
     fake.set_block(
@@ -246,12 +251,12 @@ def test_busy_ws_and_build_ws_context_read_rex_sessions(rex_home):
     assert busy_ws.busy_refs() == set()
 
     context = load("build-ws-context.py", "build_ws_context_on_rex")
-    before = context.workspace_identity_snapshot("workspace:2")
-    resolved = context.resolve_workspace_screen_and_transcript("workspace:2")
+    before = context.workspace_identity_snapshot(ws2_ref)
+    resolved = context.resolve_workspace_screen_and_transcript(ws2_ref)
     assert resolved["transcript_path"] == str(transcript)
     assert "Claude Code v9.9.9" in resolved["screen_text"]
     identity = context.observation_identity(
-        "workspace:2", before, context.workspace_identity_snapshot("workspace:2"), resolved, time.time(),
+        ws2_ref, before, context.workspace_identity_snapshot(ws2_ref), resolved, time.time(),
     )
     surface = rb.tree()["windows"][0]["workspaces"][1]["panes"][0]["surfaces"][0]
     assert identity["observed_sessions"] == [{"surface_id": surface["id"], "provider": "claude", "session_id": sid}]
@@ -260,15 +265,16 @@ def test_busy_ws_and_build_ws_context_read_rex_sessions(rex_home):
 def test_cmux_watcher_resolves_and_streams_rex_events(rex_home):
     home, fake = rex_home
     sid = "dddddddd-1111-2222-3333-444444444444"
-    _, _, bid = fake.add_session(
+    rex_sid, _, bid = fake.add_session(
         "td-7: Needs you", cwd=str(home / "work"), screen="waiting on approval",
         resume_records=[{"program": "copilot", "cwd": str(home / "work"), "command": ["copilot", f"--resume={sid}"]}],
         status_records=[{"state": "working"}],
     )
+    ws_ref = rb._stable_ref("workspace", rex_sid)
     watcher = load("cmux-watcher.py", "cmux_watcher_on_rex")
     ws = rb.tree()["windows"][0]["workspaces"][0]
     resolver = watcher.WsRefResolver()
-    assert (resolver.resolve(ws["id"]), resolver.title(ws["id"])) == ("workspace:1", "td-7: Needs you")
+    assert (resolver.resolve(ws["id"]), resolver.title(ws["id"])) == (ws_ref, "td-7: Needs you")
     assert watcher.cmux_available() is True
     assert "waiting on approval" in watcher.read_screen(ws["id"])
 
@@ -307,19 +313,20 @@ def test_comms_daemon_probes_lists_reads_and_closes_rex_workspaces(rex_home):
     home, fake = rex_home
     paths = comms_lib.Paths.from_env()
     assert str(paths.cmux_bin) == str(BACKEND)
-    fake.add_session(comms_session.SESSION_TITLE, screen="warm-ready")
-    fake.add_session("td-8: User work", screen="user-work")
-    assert comms_session.probe_workspace(paths, "workspace:1") == comms_session.ALIVE
-    assert comms_session.probe_workspace(paths, "workspace:9") == comms_session.GONE
+    sid1, _, _ = fake.add_session(comms_session.SESSION_TITLE, screen="warm-ready")
+    sid2, _, _ = fake.add_session("td-8: User work", screen="user-work")
+    ws1_ref, ws2_ref = rb._stable_ref("workspace", sid1), rb._stable_ref("workspace", sid2)
+    assert comms_session.probe_workspace(paths, ws1_ref) == comms_session.ALIVE
+    assert comms_session.probe_workspace(paths, "workspace:999999999999") == comms_session.GONE
     listed = comms_session.list_workspaces_all_windows(paths)
-    assert comms_session.ref_listed(listed, "workspace:1") and comms_session.ref_listed(listed, "workspace:2")
-    assert "user-work" in comms_lib.cmux_read_screen(paths, "workspace:2")
-    assert comms_lib.cmux_read_screen(paths, "workspace:9").startswith("(cmux read-screen failed rc=1")
+    assert comms_session.ref_listed(listed, ws1_ref) and comms_session.ref_listed(listed, ws2_ref)
+    assert "user-work" in comms_lib.cmux_read_screen(paths, ws2_ref)
+    assert comms_lib.cmux_read_screen(paths, "workspace:999999999999").startswith("(cmux read-screen failed rc=1")
     notes = []
-    comms_session.close_own_workspace(paths, "workspace:2", log=notes.append)
-    assert notes == [f"skip close workspace:2: not a '{comms_session.SESSION_TITLE}' workspace (ref reissued?)"]
-    comms_session.close_own_workspace(paths, "workspace:1", log=notes.append)
-    assert notes[-1] == "closed prior warm workspace workspace:1"
+    comms_session.close_own_workspace(paths, ws2_ref, log=notes.append)
+    assert notes == [f"skip close {ws2_ref}: not a '{comms_session.SESSION_TITLE}' workspace (ref reissued?)"]
+    comms_session.close_own_workspace(paths, ws1_ref, log=notes.append)
+    assert notes[-1] == f"closed prior warm workspace {ws1_ref}"
     assert len(rb.tree()["windows"][0]["workspaces"]) == 1
 
 
@@ -332,24 +339,38 @@ def test_work_queue_open_workspace_selects_rex_session_and_never_opens_cmux_app(
     fake_tool(wq.bin, "open", [("-b com.cmuxterm.app", "")])
     fake.add_session("elsewhere")
     sid, _, bid = fake.add_session("td-060: Fix the ruler")
-    wq.todo.write_text(json.dumps({"items": [{"id": "td-060", "dispatchedWs": "workspace:2"}]}))
+    ws_ref = rb._stable_ref("workspace", sid)
+    wq.todo.write_text(json.dumps({"items": [
+        {"id": "td-060", "dispatchedWs": ws_ref},
+        {"id": "td-061", "dispatchedWs": "workspace:999999999999"},
+    ]}))
+
+    # Closed / unknown workspace returns HTTP 404 (not 502).
+    missing = wq_server.focus_workspace({"id": "td-061"})
+    assert missing[0] == 404
 
     refused = wq_server.focus_workspace({"id": "td-060"})
     assert refused[0] == 502 and "no Rex app client is connected" in refused[1]["error"]
 
     fake.add_app_client()
-    assert wq_server.focus_workspace({"id": "td-060"}) == (200, {"workspace": "workspace:2", "window": "window:1"})
+    assert wq_server.focus_workspace({"id": "td-060"}) == (200, {"workspace": ws_ref, "window": "window:1"})
     assert fake.load()["selected_session_id"] == sid
     assert fake.load()["last_focused_block"] == bid
     assert calls(wq.bin, "open") == []
 
 
-def test_doctor_checks_rex_in_cmuxs_place(rex_home, monkeypatch):
+def test_doctor_checks_rex_and_skips_copilot_cmux_hooks_in_rex_mode(rex_home, monkeypatch):
     home, fake = rex_home
     doctor = load("assistant-doctor.py", "assistant_doctor_on_rex")
     found = doctor.check_cmux()
     assert (found.name, found.status, found.core) == ("rex", "PASS", True)
     assert found.detail == "sessions are kept in Rex (ping ok)"
+
+    # Copilot cmux hooks are skipped when sessions are kept in Rex (Rex reads Copilot natively).
+    monkeypatch.setattr(doctor.agent_session, "copilot_chosen", lambda: True)
+    hooks_rex = doctor.check_copilot_hooks()
+    assert (hooks_rex.name, hooks_rex.status) == ("copilot cmux hooks", "SKIP")
+    assert "Rex" in hooks_rex.detail
 
     doc = fake.load()
     doc["server_down"] = True
@@ -359,7 +380,7 @@ def test_doctor_checks_rex_in_cmuxs_place(rex_home, monkeypatch):
     assert "sessions are kept in Rex, and it doesn't answer:" in down.detail
     assert "ASSISTANT_REX_BIN" in down.remedy
 
-    # With backend back on cmux, doctor runs the cmux check as before.
+    # With backend back on cmux, doctor runs the cmux check and the cmux Copilot hooks check.
     monkeypatch.setenv("ASSISTANT_SESSION_BACKEND", "cmux")
-    cmux_check = doctor.check_cmux()
-    assert cmux_check.name == "cmux app"
+    assert doctor.check_cmux().name == "cmux app"
+    assert doctor.check_copilot_hooks().status == "FAIL"

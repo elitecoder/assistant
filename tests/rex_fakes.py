@@ -125,6 +125,32 @@ def _cli_main() -> None:
         sys.stdout.write(json.dumps(state.get("server_status", default_status)) + "\n")
         return
 
+    if argv[:2] == ["api", "call"]:
+        sid = None
+        rest = []
+        i = 2
+        while i < len(argv):
+            if argv[i] in ("-s", "--session") and i + 1 < len(argv):
+                sid = argv[i + 1]
+                i += 2
+            else:
+                rest.append(argv[i])
+                i += 1
+        method = rest[0] if rest else ""
+        payload = json.loads(rest[1]) if len(rest) > 1 else {}
+        if method == "session.set_label":
+            target = find_session(state, sid or payload.get("session_id"))
+            if not target:
+                fail(f"session not found: {sid or payload.get('session_id')}")
+            label = str(payload.get("label") or "")
+            if len(label) > 128 or any(ord(ch) < 32 for ch in label):
+                fail("bad_request: invalid label")
+            target["label"] = label
+            save_state(state)
+            sys.stdout.write(json.dumps({"revision": 2}) + "\n")
+            return
+        fail(f"unknown api method: {method}")
+
     if argv[:1] == ["whoami"]:
         who = dict(state.get("whoami") or {})
         if not who:
@@ -172,6 +198,8 @@ def _cli_main() -> None:
                 i += 2
             elif a == "--json":
                 i += 1
+            elif a.startswith("-"):
+                fail(f"Error: unknown flag: {a}")
             elif not label:
                 label = a
                 i += 1

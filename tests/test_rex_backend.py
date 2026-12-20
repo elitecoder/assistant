@@ -9,10 +9,10 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -45,7 +45,12 @@ def run_cli(argv: list, *, expect_rc: int = 0) -> tuple[str, str]:
     return buf.getvalue(), err.getvalue()
 
 
-# ── binary discovery & process execution ──────────────────────────────────────
+# ── test fence & binary discovery ─────────────────────────────────────────────
+
+def test_pytest_fences_assistant_rex_bin_away_from_live_rex():
+    """Unstubbed tests must fail fast against tests/no-real-rex-in-tests, never the user's Rex."""
+    assert rb.rex_bin() == str(REPO / "tests" / "no-real-rex-in-tests")
+
 
 def test_rex_bin_resolution_order(tmp_path, monkeypatch):
     for var in ("ASSISTANT_REX_BIN", "REX_BIN", "REX_BIN_DIR"):
@@ -96,9 +101,9 @@ def test_rex_strips_context_vars_and_passes_autostart_false(fake_rex, monkeypatc
     assert call["env_context"] == {}
 
     # identify (no --workspace) keeps context env vars for `rex whoami --json`.
-    fake_rex.add_session("alpha", session_id="session:caller", block_id="block:caller")
+    sid, _, _ = fake_rex.add_session("alpha", session_id="session:caller", block_id="block:caller")
     out, _ = run_cli(["identify"])
-    assert json.loads(out)["caller"]["workspace_ref"] == "workspace:1"
+    assert json.loads(out)["caller"]["workspace_ref"] == rb._stable_ref("workspace", sid)
     who_call = [c for c in fake_rex.calls() if c["argv"][:1] == ["whoami"]][-1]
     assert who_call["env_context"]["REX_BLOCK"] == "block:caller"
 
@@ -148,13 +153,17 @@ def test_must_json_cmd_and_block_call_error_paths(fake_rex):
 
 # ── helpers: UUIDs, RFC 3339 timestamps, block/process/tty parsing ────────────
 
-def test_rex_uuid_and_parse_iso_python39_formats():
+def test_rex_uuid_stable_ref_and_parse_iso_python39_formats():
     u = "01a1ddf4-23cb-7e53-9563-5f09efe1f17d"
     assert rb._rex_uuid(f"session:{u}") == u.upper()
     assert rb._rex_uuid(u) == u.upper()
     fallback = rb._rex_uuid("custom:non-uuid")
     assert fallback == rb._rex_uuid("custom:non-uuid")
     assert rb._UUID_RE.match(fallback)
+
+    ref = rb._stable_ref("workspace", f"session:{u}")
+    assert re.fullmatch(r"workspace:[1-9][0-9]{11}", ref)
+    assert ref == rb._stable_ref("workspace", u)
 
     # Python 3.9 rejects 4- and 5-digit fractional seconds and trailing Z; _parse_iso handles all.
     assert rb._parse_iso(None) is None
@@ -201,6 +210,60 @@ def test_is_terminal_block_proc_info_and_ps_ttys(monkeypatch):
     assert rb._ps_ttys([100]) == {}
 
 
+# ── stable UUID-derived refs & targeted single-session inspection ─────────────
+
+def test_refs_are_deterministic_and_never_shift_when_siblings_close_or_panes_split(fake_rex):
+    sid_a, _wid_a, _bid_a = fake_rex.add_session("alpha", screen="alpha-screen")
+    sid_b, _wid_b, bid_b = fake_rex.add_session("beta", screen="beta-screen")
+    _sid_c, _wid_c, bid_c = fake_rex.add_session("gamma", screen="gamma-screen")
+
+    before = {ws["title"]: ws for ws in rb.tree()["windows"][0]["workspaces"]}
+    ref_a, ref_b, ref_c = before["alpha"]["ref"], before["beta"]["ref"], before["gamma"]["ref"]
+    surf_a = before["alpha"]["panes"][0]["surfaces"][0]["ref"]
+    surf_b = before["beta"]["panes"][0]["surfaces"][0]["ref"]
+    surf_c = before["gamma"]["panes"][0]["surfaces"][0]["ref"]
+    pane_b = before["beta"]["panes"][0]["ref"]
+    for ref, prefix in [(ref_a, "workspace"), (ref_b, "workspace"), (pane_b, "pane"), (surf_b, "surface")]:
+        assert re.fullmatch(rf"{prefix}:[1-9][0-9]{{11}}", ref)
+
+    # Split/add a second block inside alpha: beta & gamma refs stay identical.
+    state = fake_rex.load()
+    extra_bid = "block:01000000-0000-7000-8000-000000000099"
+    state["sessions"][0]["windows"][0]["layers"][0]["blocks"].append({
+        "block_id": extra_bid, "label": "split", "creator_name": "com.superlogical.terminal",
+    })
+    state["blocks"][extra_bid] = {"title": {"title": "split"}, "process": {}, "screen": ""}
+    fake_rex.save(state)
+    after_split = {ws["title"]: ws for ws in rb.tree()["windows"][0]["workspaces"]}
+    assert after_split["beta"]["ref"] == ref_b
+    assert after_split["beta"]["panes"][0]["ref"] == pane_b
+    assert after_split["beta"]["panes"][0]["surfaces"][0]["ref"] == surf_b
+    assert after_split["gamma"]["panes"][0]["surfaces"][0]["ref"] == surf_c
+
+    # Close alpha: beta & gamma refs STILL never shift, and sending `/clear` to alpha's old refs fails closed!
+    run_cli(["close-workspace", "--workspace", ref_a])
+    after_close = {ws["title"]: ws for ws in rb.tree()["windows"][0]["workspaces"]}
+    assert after_close["beta"]["ref"] == ref_b
+    assert after_close["beta"]["panes"][0]["surfaces"][0]["ref"] == surf_b
+    assert after_close["gamma"]["ref"] == ref_c
+    assert after_close["gamma"]["panes"][0]["surfaces"][0]["ref"] == surf_c
+
+    _, err_ws = run_cli(["send", "--workspace", ref_a, "/clear"], expect_rc=1)
+    assert "Missing or invalid workspace_id" in err_ws
+    _, err_surf = run_cli(["rpc", "surface.send_text", json.dumps({"surface_id": surf_a, "text": "/clear"})], expect_rc=1)
+    assert "Surface not found" in err_surf
+    after_state = fake_rex.load()
+    assert after_state["blocks"][bid_b].get("sent_chunks", []) == []
+    assert after_state["blocks"][bid_c].get("sent_chunks", []) == []
+
+    # Targeted `tree --workspace <ref_b>` inspects ONLY session B, never session C.
+    before_calls = len(fake_rex.calls())
+    out, _ = run_cli(["tree", "--workspace", ref_b, "--json"])
+    assert json.loads(out)["windows"][0]["workspaces"][0]["ref"] == ref_b
+    inspected = [c["argv"][2] for c in fake_rex.calls()[before_calls:] if c["argv"][:2] == ["session", "inspect"]]
+    assert inspected == [sid_b]
+
+
 # ── tree, listing, matching, panes, surfaces ──────────────────────────────────
 
 def test_tree_empty_and_malformed_sessions(fake_rex):
@@ -224,11 +287,15 @@ def test_tree_empty_and_malformed_sessions(fake_rex):
 
 def test_tree_multi_window_multi_block_empty_session_and_non_terminal(fake_rex, monkeypatch):
     sid1 = "session:01000000-0000-7000-8000-000000000011"
+    sid2 = "session:01000000-0000-7000-8000-000000000012"
     wid1 = "window:01000000-0000-7000-8000-000000000021"
     wid2 = "window:01000000-0000-7000-8000-000000000022"
     bid1 = "block:01000000-0000-7000-8000-000000000031"
     bid2 = "block:01000000-0000-7000-8000-000000000032"
     bid3 = "block:01000000-0000-7000-8000-000000000033"
+    ws1_ref, ws2_ref = rb._stable_ref("workspace", sid1), rb._stable_ref("workspace", sid2)
+    p1_ref, p2_ref = rb._stable_ref("pane", wid1), rb._stable_ref("pane", wid2)
+    s1_ref, s2_ref, s3_ref = (rb._stable_ref("surface", b) for b in (bid1, bid2, bid3))
 
     state = fake_rex.load()
     state["sessions"] = [
@@ -268,7 +335,7 @@ def test_tree_multi_window_multi_block_empty_session_and_non_terminal(fake_rex, 
             ],
         },
         {
-            "session_id": "session:01000000-0000-7000-8000-000000000012",
+            "session_id": sid2,
             "label": "",
             "active_window_id": None,
             "windows": [],
@@ -293,103 +360,107 @@ def test_tree_multi_window_multi_block_empty_session_and_non_terminal(fake_rex, 
     assert ws1["panes"][1]["focused"] is True
     assert ws1["panes"][2]["selected_surface_id"] is None
 
-    # CLI listing & tree formatting commands.
     txt, _ = run_cli(["tree"])
-    assert 'window window:1 "Rex"' in txt and 'workspace workspace:1 "work-one" [selected]' in txt
-    assert 'pane pane:2 [focused]' in txt and "tty=ttys011" in txt
+    assert 'window window:1 "Rex"' in txt and f'workspace {ws1_ref} "work-one" [selected]' in txt
+    assert f'pane {p2_ref} [focused]' in txt and "tty=ttys011" in txt
 
-    one_ws, _ = run_cli(["tree", "--workspace", "workspace:1", "--json"])
+    one_ws, _ = run_cli(["tree", "--workspace", ws1_ref, "--json"])
     assert len(json.loads(one_ws)["windows"][0]["workspaces"]) == 1
 
     lw, _ = run_cli(["list-workspaces"])
-    assert "* workspace:1  work-one  [selected]" in lw and "  workspace:2  Terminal\n" in lw
+    assert f"* {ws1_ref}  work-one  [selected]" in lw and f"  {ws2_ref}  Terminal\n" in lw
 
     wl, _ = run_cli(["workspace", "list", "--window", "window:1", "--json"])
     assert len(json.loads(wl)["workspaces"]) == 2
 
-    lp, _ = run_cli(["list-panes", "--workspace", "workspace:1"])
-    assert "[2 surfaces]" in lp and "* pane:2  [1 surface]  [focused]" in lp
+    lp, _ = run_cli(["list-panes", "--workspace", ws1_ref])
+    assert "[2 surfaces]" in lp and f"* {p2_ref}  [1 surface]  [focused]" in lp
 
-    lps_default, _ = run_cli(["list-pane-surfaces", "--workspace", "workspace:1"])
-    assert "* surface:3" in lps_default and "surface:1" not in lps_default
-    lps_explicit, _ = run_cli(["list-pane-surfaces", "--workspace", "workspace:1", "--pane", "pane:1"])
-    assert "* surface:1" in lps_explicit and "  surface:2" in lps_explicit
+    lps_default, _ = run_cli(["list-pane-surfaces", "--workspace", ws1_ref])
+    assert f"* {s3_ref}" in lps_default and s1_ref not in lps_default
+    lps_explicit, _ = run_cli(["list-pane-surfaces", "--workspace", ws1_ref, "--pane", p1_ref])
+    assert f"* {s1_ref}" in lps_explicit and f"  {s2_ref}" in lps_explicit
 
-    # Matching by UUID, rex_session_id, title, and missing targets.
-    assert rb.find_workspace(doc, ws1["id"])["ref"] == "workspace:1"
-    assert rb.find_workspace(doc, sid1)["ref"] == "workspace:1"
-    assert rb.find_workspace(doc, "work-one")["ref"] == "workspace:1"
+    assert rb.find_workspace(doc, ws1["id"])["ref"] == ws1_ref
+    assert rb.find_workspace(doc, sid1)["ref"] == ws1_ref
+    assert rb.find_workspace(doc, "work-one")["ref"] == ws1_ref
     assert rb._matches(ws1, "") is False
 
-    # Surface matching by ref, UUID, block_id, and workspace-only focused.
-    assert rb.find_surface(doc, "surface:1")[1]["rex_block_id"] == bid1
-    assert rb.find_surface(doc, ws1["panes"][0]["surfaces"][0]["id"])[1]["ref"] == "surface:1"
-    assert rb.find_surface(doc, bid3, "workspace:1")[1]["ref"] == "surface:3"
-    assert rb.find_surface(doc, None, "workspace:1")[1]["ref"] == "surface:3"
+    assert rb.find_surface(doc, s1_ref)[1]["rex_block_id"] == bid1
+    assert rb.find_surface(doc, ws1["panes"][0]["surfaces"][0]["id"])[1]["ref"] == s1_ref
+    assert rb.find_surface(doc, bid3, ws1_ref)[1]["ref"] == s3_ref
+    assert rb.find_surface(doc, None, ws1_ref)[1]["ref"] == s3_ref
 
-    # Refusals: neither named, missing workspace (exact cmux wording), empty workspace, missing surface.
     with pytest.raises(rb.Failure, match="not_found: Surface not found"):
         rb.find_surface(doc, None, None)
     with pytest.raises(rb.Failure, match="invalid_params: Missing or invalid workspace_id"):
-        rb.find_workspace(doc, "workspace:99")
+        rb.find_workspace(doc, "workspace:999999999999")
+    with pytest.raises(rb.Failure, match="invalid_params: Missing or invalid workspace_id"):
+        rb.tree(workspace="workspace:999999999999")
     with pytest.raises(rb.Failure, match="not_found: Surface not found"):
-        rb.find_surface(doc, None, "workspace:2")
+        rb.find_surface(doc, None, ws2_ref)
     with pytest.raises(rb.Failure, match="not_found: Surface not found"):
-        rb.find_surface(doc, "surface:99", "workspace:1")
+        rb.find_surface(doc, "surface:999999999999", ws1_ref)
 
 
-# ── reading, typing, keys, rpc ────────────────────────────────────────────────
+# ── reading, typing, keys, send flag parsing, rpc ─────────────────────────────
 
 def test_read_screen_send_send_key_and_rpc(fake_rex):
-    sid, _, bid = fake_rex.add_session("alpha", screen="line 1\nline 2\nline 3\n\n")
-    out, _ = run_cli(["read-screen", "--workspace", "workspace:1", "--scrollback"])
+    sid, _, bid = fake_rex.add_session("alpha", cwd="/expected/cwd", screen="line 1\nline 2\nline 3\n\n")
+    ws_ref, surf_ref = rb._stable_ref("workspace", sid), rb._stable_ref("surface", bid)
+    out, _ = run_cli(["read-screen", "--workspace", ws_ref, "--scrollback"])
     assert out == "line 1\nline 2\nline 3\n"
-    out2, _ = run_cli(["read-screen", "--workspace", "workspace:1", "--lines", "2"])
+    out2, _ = run_cli(["read-screen", "--workspace", ws_ref, "--lines", "2"])
     assert out2 == "line 2\nline 3\n"
 
-    _, err = run_cli(["read-screen", "--workspace", "workspace:1", "--lines", "nope"], expect_rc=1)
+    _, err = run_cli(["read-screen", "--workspace", ws_ref, "--lines", "nope"], expect_rc=1)
     assert "lines must be a number" in err
 
-    # Send text starting with dashes (both bare unknown flag and known flag after `--`), plus >2000-char chunking.
-    out, _ = run_cli(["send", "--workspace", "workspace:1", "--flag-like", "value"])
-    assert out == "OK\n"
-    run_cli(["send-key", "--workspace", "workspace:1", "enter"])
-    screen, _ = run_cli(["read-screen", "--workspace", "workspace:1"])
-    assert "agent read: --flag-like value" in screen
+    # Send flag-shaped payloads (`--json`, `--all --force`, bare `--`, `-- --workspace foo`, `--flag-like`,
+    # and `--surface` before payload).
+    for argv, expected in [
+        (["send", "--workspace", ws_ref, "--flag-like", "value"], "--flag-like value"),
+        (["send", "--workspace", ws_ref, "--json"], "--json"),
+        (["send", "--workspace", ws_ref, "--all", "--force"], "--all --force"),
+        (["send", "--workspace", ws_ref, "--"], "--"),
+        (["send", "--workspace", ws_ref, "--", "--workspace", "foo"], "--workspace foo"),
+        (["send", "--workspace", ws_ref, "--surface", surf_ref, "hello", "--workspace", "bar"], "hello --workspace bar"),
+    ]:
+        out, _ = run_cli(argv)
+        assert out == "OK\n"
+        run_cli(["send-key", "--workspace", ws_ref, "enter"])
+        screen, _ = run_cli(["read-screen", "--workspace", ws_ref])
+        assert f"agent read: {expected}" in screen
 
-    out, _ = run_cli(["send", "--workspace", "workspace:1", "--", "--json"])
-    assert out == "OK\n"
-    run_cli(["send-key", "--workspace", "workspace:1", "enter"])
-    screen, _ = run_cli(["read-screen", "--workspace", "workspace:1"])
-    assert "agent read: --json" in screen
+    # Non-send `--` separator still works in _parse.
+    assert rb._parse(["list-workspaces", "--", "extra"]) == (["list-workspaces", "extra"], {})
 
     big = "x" * 4500
-    run_cli(["rpc", "surface.send_text", json.dumps({"surface_id": "surface:1", "text": big})])
+    run_cli(["rpc", "surface.send_text", json.dumps({"surface_id": surf_ref, "text": big})])
     sent = fake_rex.load()["blocks"][bid]["sent_chunks"]
     assert "".join(sent[-3:]) == big and all(len(c) <= rb._CHUNK for c in sent[-3:])
 
-    # Mapped keys + ctrl+x / control-c + unknown key refused.
     for key, expected in [("return", "enter"), ("esc", "escape"), ("shift+tab", "shift+tab"),
                           ("ctrl+c", "ctrl+c"), ("control-d", "ctrl+d")]:
-        run_cli(["send-key", "--workspace", "workspace:1", key])
+        run_cli(["send-key", "--workspace", ws_ref, key])
         assert fake_rex.load()["blocks"][bid]["sent_keys"][-1] == expected
 
-    _, err = run_cli(["send-key", "--workspace", "workspace:1", "bogus_key"], expect_rc=1)
+    _, err = run_cli(["send-key", "--workspace", ws_ref, "bogus_key"], expect_rc=1)
     assert "Unknown key" in err
 
-    # RPC methods: workspace.list, surface.read_text (preserving surface: ref + base64), send_key, errors.
+    # RPC workspace.list returns populated current_directory (for workspace-watcher.py).
     wl_out, _ = run_cli(["rpc", "workspace.list"])
-    assert json.loads(wl_out)["workspaces"][0]["ref"] == "workspace:1"
+    wl_ws = json.loads(wl_out)["workspaces"][0]
+    assert wl_ws["ref"] == ws_ref and wl_ws["current_directory"] == "/expected/cwd"
 
-    rt_out, _ = run_cli(["rpc", "surface.read_text", json.dumps({"surface_id": "surface:1", "lines": 1})])
+    rt_out, _ = run_cli(["rpc", "surface.read_text", json.dumps({"surface_id": surf_ref, "lines": 1})])
     rt = json.loads(rt_out)
-    assert rt["surface_ref"] == "surface:1"
+    assert rt["surface_ref"] == surf_ref
     assert base64.b64decode(rt["base64"]).decode() == rt["text"]
 
-    # RPC with UUID surface_id does not overwrite surface_ref with UUID.
     surf_uuid = rb.tree()["windows"][0]["workspaces"][0]["panes"][0]["surfaces"][0]["id"]
     sk_out, _ = run_cli(["rpc", "surface.send_key", json.dumps({"surface_id": surf_uuid, "key": "tab"})])
-    assert json.loads(sk_out)["surface_ref"] == "surface:1"
+    assert json.loads(sk_out)["surface_ref"] == surf_ref
 
     _, err = run_cli(["rpc", "unknown.method", "{}"], expect_rc=1)
     assert "method_not_found" in err
@@ -399,30 +470,56 @@ def test_read_screen_send_send_key_and_rpc(fake_rex):
     assert "params must be a JSON object" in err
 
 
-# ── workspace lifecycle: new, close, select, focus-window, identify ───────────
+# ── workspace lifecycle: login shell, Cobra safety, identify ──────────────────
 
-def test_workspace_lifecycle_and_identify(fake_rex, tmp_path):
+def test_workspace_lifecycle_login_shell_cobra_safety_and_identify(fake_rex, tmp_path, monkeypatch):
     work = tmp_path / "proj"
     work.mkdir()
-    out, _ = run_cli(["new-workspace", "--cwd", str(work), "--name", "td-1: Ship it",
-                      "--focus", "false", "--command", "echo hi"])
-    assert out == "OK workspace:1\n"
-    state = fake_rex.load()
-    bid = state["sessions"][0]["windows"][0]["focused_block_id"]
-    assert state["blocks"][bid]["command"] == ["sh", "-c", "echo hi"]
 
-    # Nonexistent cwd refused.
+    monkeypatch.setenv("SHELL", "/opt/bin/zsh")
+    out, _ = run_cli(["new-workspace", "--cwd", str(work), "--name", "td-1: Ship it",
+                      "--focus", "false", "--command", "claude"])
+    ws1_ref = out.strip().split()[1]
+    assert re.fullmatch(r"workspace:[1-9][0-9]{11}", ws1_ref)
+    state = fake_rex.load()
+    bid1 = state["sessions"][0]["windows"][0]["focused_block_id"]
+    assert state["blocks"][bid1]["command"] == ["/opt/bin/zsh", "-lic", "claude"]
+    assert state["sessions"][0]["label"] == "td-1: Ship it"
+
+    # SHELL unset defaults to /bin/zsh -lic; leading-dash titles never trigger Cobra flag injection!
+    monkeypatch.delenv("SHELL", raising=False)
+    out_dash, _ = run_cli(["new-workspace", "--cwd", str(work), "--name", "--shell=none", "--command", "my_alias"])
+    ws_dash_ref = out_dash.strip().split()[1]
+    state = fake_rex.load()
+    dash_sess = next(s for s in state["sessions"] if rb._stable_ref("workspace", s["session_id"]) == ws_dash_ref)
+    assert dash_sess["label"] == "--shell=none"
+    dash_bid = dash_sess["windows"][0]["focused_block_id"]
+    assert state["blocks"][dash_bid]["command"] == ["/bin/zsh", "-lic", "my_alias"]
+
+    # Confirm FakeRex itself rejects leading-dash positional tokens on `rex new` like real Cobra.
+    bad_new = subprocess.run([str(fake_rex.program), "new", "--shell=none", "--cwd", str(work), "--json"],
+                             capture_output=True, text=True)
+    assert bad_new.returncode != 0 and "unknown flag" in bad_new.stderr
+
+    # If `session.set_label` fails (e.g. control char), new_workspace kills the orphan session.
+    before_count = len(fake_rex.load()["sessions"])
+    _, err = run_cli(["new-workspace", "--cwd", str(work), "--name", "bad\x07title"], expect_rc=1)
+    assert "bad_request" in err
+    assert len(fake_rex.load()["sessions"]) == before_count
+
     _, err = run_cli(["new-workspace", "--cwd", str(tmp_path / "nope"), "--name", "x"], expect_rc=1)
     assert "cwd is not a folder" in err
 
-    # Rex new returning no session_id or disappearing session.
-    state["overrides"]["new missing --cwd " + str(work) + " --json"] = {"rc": 0, "stdout": "{}"}
+    state = fake_rex.load()
+    new_key = f"new --cwd {work} --json"
+    state["overrides"][new_key] = {"rc": 0, "stdout": "{}"}
     fake_rex.save(state)
     _, err = run_cli(["new-workspace", "--cwd", str(work), "--name", "missing"], expect_rc=1)
     assert "no session_id" in err
 
-    state["overrides"]["new ghost --cwd " + str(work) + " --json"] = {
-        "rc": 0, "stdout": json.dumps({"session_id": "session:ghost"}),
+    state["overrides"][new_key] = {"rc": 0, "stdout": json.dumps({"session_id": "session:ghost"})}
+    state["overrides"]['api call -s session:ghost session.set_label {"session_id": "session:ghost", "label": "ghost"}'] = {
+        "rc": 0, "stdout": '{"revision": 2}',
     }
     fake_rex.save(state)
     _, err = run_cli(["new-workspace", "--cwd", str(work), "--name", "ghost"], expect_rc=1)
@@ -430,41 +527,41 @@ def test_workspace_lifecycle_and_identify(fake_rex, tmp_path):
     state["overrides"] = {}
     fake_rex.save(state)
 
-    # focus-window valid vs invalid.
     out, _ = run_cli(["focus-window", "--window", "window:1"])
     assert out == "OK\n"
     _, err = run_cli(["focus-window", "--window", "window:9"], expect_rc=1)
     assert "Missing or invalid window_id" in err
 
-    # select-workspace fails without a connected app client, succeeds with one.
     state["clients"] = [{"client_id": "client:cli-1", "connection_state": "connected", "info": {"kind": "cli"}}]
     fake_rex.save(state)
-    _, err = run_cli(["select-workspace", "--workspace", "workspace:1"], expect_rc=1)
+    _, err = run_cli(["select-workspace", "--workspace", ws1_ref], expect_rc=1)
     assert "no_client" in err
 
     cid = fake_rex.add_app_client()
-    out, _ = run_cli(["select-workspace", "--workspace", "workspace:1"])
+    out, _ = run_cli(["select-workspace", "--workspace", ws1_ref])
     assert out == "OK\n"
     after = fake_rex.load()
-    assert after["selected_client_id"] == cid and after["last_focused_block"] == bid
+    assert after["selected_client_id"] == cid and after["last_focused_block"] == bid1
 
-    # select-workspace on an empty session selects session without failing on block focus.
     sid_empty, _, _ = fake_rex.add_session("empty-ws", empty=True)
-    out, _ = run_cli(["select-workspace", "--workspace", "workspace:2"])
+    ws_empty_ref = rb._stable_ref("workspace", sid_empty)
+    out, _ = run_cli(["select-workspace", "--workspace", ws_empty_ref])
     assert out == "OK\n"
     assert fake_rex.load()["selected_session_id"] == sid_empty
 
-    # identify: explicit --workspace (full & empty), whoami matching session_id only, whoami matching nothing.
-    id_ws, _ = run_cli(["identify", "--workspace", "workspace:1"])
-    assert json.loads(id_ws)["caller"]["surface_ref"] == "surface:1"
-    id_empty, _ = run_cli(["identify", "--workspace", "workspace:2"])
+    # identify: explicit --workspace (full, empty, and missing -> not_found!).
+    id_ws, _ = run_cli(["identify", "--workspace", ws1_ref])
+    assert json.loads(id_ws)["caller"]["surface_ref"] == rb._stable_ref("surface", bid1)
+    id_empty, _ = run_cli(["identify", "--workspace", ws_empty_ref])
     assert json.loads(id_empty)["caller"]["surface_ref"] is None
+    _, err_missing = run_cli(["identify", "--workspace", "workspace:999999999999"], expect_rc=1)
+    assert "not_found:" in err_missing and "not found" in err_missing.lower()
 
     state = fake_rex.load()
     state["whoami"] = {"session_id": sid_empty}
     fake_rex.save(state)
     id_sess, _ = run_cli(["identify"])
-    assert json.loads(id_sess)["caller"]["workspace_ref"] == "workspace:2"
+    assert json.loads(id_sess)["caller"]["workspace_ref"] == ws_empty_ref
 
     state["whoami"] = {"block_id": "block:unknown", "session_id": "session:unknown"}
     fake_rex.save(state)
@@ -476,25 +573,37 @@ def test_workspace_lifecycle_and_identify(fake_rex, tmp_path):
     id_outside, _ = run_cli(["identify"])
     assert json.loads(id_outside) == {"caller": None}
 
-    # close-workspace live & gone.
-    out, _ = run_cli(["close-workspace", "--workspace", "workspace:2"])
+    out, _ = run_cli(["close-workspace", "--workspace", ws_empty_ref])
     assert out == "OK\n"
-    _, err = run_cli(["close-workspace", "--workspace", "workspace:9"], expect_rc=1)
+    _, err = run_cli(["close-workspace", "--workspace", "workspace:999999999999"], expect_rc=1)
     assert "Missing or invalid workspace_id" in err
 
 
-# ── sessions list, surface resume show, and events ────────────────────────────
+def test_login_interactive_shell_expands_zprofile_alias(tmp_path):
+    """Prove the exact `[zsh, -lic, cmd]` invocation expands ~/.zprofile aliases."""
+    zsh = shutil.which("zsh")
+    if not zsh:
+        pytest.skip("zsh not installed")
+    (tmp_path / ".zprofile").write_text("alias my_agent='echo alias-expanded-ok'\n")
+    done = subprocess.run(
+        [zsh, "-lic", "my_agent"],
+        capture_output=True, text=True, timeout=15,
+        env={**os.environ, "ZDOTDIR": str(tmp_path), "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 0 and "alias-expanded-ok" in done.stdout
+
+
+# ── sessions list, surface resume show, and events (agent + workspace) ────────
 
 def test_sessions_list_resume_parsing_and_surface_resume_show(fake_rex, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    # Create a real Copilot transcript so stat() succeeds for one session.
     cop_sid = "34e54e76-306a-4422-a8c7-9d486b2f2170"
     cop_events = agent_session.transcript_root(agent_session.COPILOT, home=tmp_path) / cop_sid / "events.jsonl"
     cop_events.parent.mkdir(parents=True)
     cop_events.write_text('{"type":"user"}\n')
 
-    # Session 1: Copilot with chosen=True record + working status + owner pid.
-    fake_rex.add_session(
+    # Session 1: Copilot with chosen=True + owner.pid + cwd (zero `block call process` fallback needed).
+    sid1, _, bid1 = fake_rex.add_session(
         "cop-ws", cwd="/repo", pid=111,
         resume_records=[
             "bad-entry",
@@ -513,70 +622,71 @@ def test_sessions_list_resume_parsing_and_surface_resume_show(fake_rex, tmp_path
             {"state": "working", "updated_at": "2026-12-20T18:50:45.7246+05:30"},
         ],
     )
-    # Session 2: Claude via `--resume <id>`, blocked with kind=permission, no owner pid (falls back to fg pid).
+    # Session 2: Claude missing owner.pid and cwd -> falls back to `block call process`.
     fake_rex.add_session(
         "claude-ws", cwd="/cl", pid=333,
         resume_records=[{"program": "claude", "reported_command": ["claude", "--resume", "cl-sess-1"]}],
         status_records=[{"state": "blocked", "kind": "permission"}],
     )
-    # Session 3: Droid via `-r <id>`, unknown status -> idle, transcript stat OSError path.
+    # Session 3: Droid with bad owner and vanished transcript -> stat OSError path.
     fake_rex.add_session(
         "droid-ws", cwd="/dr", pid=444,
         resume_records=[{"program": "droid", "command": ["droid", "-r", "dr-sess-1"], "owner": "bad"}],
         status_records=[{"state": "mystery"}],
     )
-    # Session 4: Unknown non-fleet program (codex) via direct session_id, plus empty-program block & non-terminal block.
+    # Session 4: Unknown non-fleet program (codex) with owner.pid set but no cwd anywhere.
     fake_rex.add_session(
-        "codex-ws", cwd="/cx",
-        resume_records=[{"program": "codex", "session_id": "cx-1"}],
+        "codex-ws",
+        resume_records=[{"program": "codex", "session_id": "cx-1", "owner": {"pid": 555}}],
         status_records=[],
     )
     fake_rex.add_session(
         "no-prog",
         resume_records=[{"program": "", "command": ["x", "--session-id=abc"]}],
     )
-    fake_rex.add_session(
-        "plain-shell",
-        resume_records=[],
-    )
+    sid_plain, _, _ = fake_rex.add_session("plain-shell", resume_records=[])
     fake_rex.add_session(
         "webview",
         creator_name="com.example.web",
         resume_records=[{"program": "claude", "session_id": "ignored"}],
     )
 
-    # Exercise os.stat OSError gracefully on dr-sess-1 while cop_sid exercises a real file on disk.
     real_tfs = agent_session.transcript_for_session
     monkeypatch.setattr(
         agent_session, "transcript_for_session",
         lambda prov, sid, *a, **k: str(tmp_path / "vanished.jsonl") if sid == "dr-sess-1" else real_tfs(prov, sid, *a, **k),
     )
 
+    before_calls = len(fake_rex.calls())
     out, _ = run_cli(["sessions", "list", "--json", "--all"])
+    list_calls = fake_rex.calls()[before_calls:]
+    assert not any(c["argv"][:2] == ["block", "call"] and c["argv"][-1] == "title" for c in list_calls)
+    assert not any(c["argv"][:2] == ["block", "call"] and bid1 in c["argv"] and c["argv"][-1] == "process"
+                   for c in list_calls)
+
     rows = json.loads(out)["sessions"]
     by_id = {r["session_id"]: r for r in rows}
     assert set(by_id) == {cop_sid, "cl-sess-1", "dr-sess-1", "cx-1"}
     assert by_id[cop_sid]["agent"] == "copilot" and by_id[cop_sid]["pid"] == 222 and by_id[cop_sid]["status"] == "busy"
     assert by_id[cop_sid]["transcript_size"] == cop_events.stat().st_size
-    assert by_id["cl-sess-1"]["pid"] == 333 and by_id["cl-sess-1"]["status"] == "waiting"
-    assert by_id["cl-sess-1"]["waiting_for"] == "permission"
+    assert by_id["cl-sess-1"]["pid"] == 333 and by_id["cl-sess-1"]["cwd"] == "/cl"
+    assert by_id["cl-sess-1"]["status"] == "waiting" and by_id["cl-sess-1"]["waiting_for"] == "permission"
     assert by_id["dr-sess-1"]["agent"] == "factory" and by_id["dr-sess-1"]["rex_state"] == "idle"
     assert by_id["dr-sess-1"]["transcript_size"] == 0
-    assert by_id["cx-1"]["agent"] == "codex" and by_id["cx-1"]["updated_at"] is None
+    assert by_id["cx-1"]["agent"] == "codex" and by_id["cx-1"]["updated_at"] is None and by_id["cx-1"]["cwd"] is None
 
-    # Filter with --session.
     filtered, _ = run_cli(["sessions", "list", "--json", "--session", "cl-sess-1"])
     assert [r["session_id"] for r in json.loads(filtered)["sessions"]] == ["cl-sess-1"]
 
-    # surface resume show: with binding & without binding.
-    show1, _ = run_cli(["surface", "resume", "show", "--json", "--surface", "surface:1", "--workspace", "workspace:1"])
+    ws1_ref, s1_ref = rb._stable_ref("workspace", sid1), rb._stable_ref("surface", bid1)
+    show1, _ = run_cli(["surface", "resume", "show", "--json", "--surface", s1_ref, "--workspace", ws1_ref])
     b1 = json.loads(show1)["resume_binding"]
     assert (b1["kind"], b1["checkpoint_id"], b1["source"]) == ("copilot", cop_sid, "rex")
 
-    show_plain, _ = run_cli(["surface", "resume", "show", "--json", "--workspace", "workspace:6"])
+    show_plain, _ = run_cli(["surface", "resume", "show", "--json", "--workspace", rb._stable_ref("workspace", sid_plain)])
     assert "resume_binding" not in json.loads(show_plain)
 
-    # Extra parser helper edge cases.
+    assert rb._session_for_surface({"id": "X", "ref": "workspace:1"}, {"type": "web"}) is None
     assert rb._resume_session_id("not-a-list") is None
     assert rb._resume_session_id(["claude", "--resume="]) is None
     assert rb._resume_session_id(["claude", "--session-id", "s-2"]) == "s-2"
@@ -586,57 +696,49 @@ def test_sessions_list_resume_parsing_and_surface_resume_show(fake_rex, tmp_path
     assert rb._pick_status_record([{"id": "sub", "state": "working"}])["state"] == "working"
 
 
-def test_events_transitions_dedup_short_turns_and_failures(fake_rex, tmp_path, monkeypatch):
+def test_events_agent_and_workspace_categories(fake_rex, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     sid = "34e54e76-306a-4422-a8c7-9d486b2f2170"
     transcript = agent_session.transcript_root(agent_session.COPILOT, home=tmp_path) / sid / "events.jsonl"
     transcript.parent.mkdir(parents=True)
     transcript.write_text('{"type":"user"}\n')
 
-    _, _, bid = fake_rex.add_session(
+    rex_sid, _, bid = fake_rex.add_session(
         "watched", cwd="/repo",
-        resume_records=[{"program": "copilot", "command": ["copilot", f"--resume={sid}"]}],
+        resume_records=[{"program": "copilot", "cwd": "/repo", "owner": {"pid": 99},
+                         "command": ["copilot", f"--resume={sid}"]}],
         status_records=[{"state": "working", "updated_at": "2026-12-20T10:00:00Z"}],
     )
 
     step = [0]
 
-    def advance(_sec):
+    def advance_agent(_sec):
         step[0] += 1
         if step[0] == 1:
-            # Round 2: working -> done (Stop).
             fake_rex.set_block(bid, program_status={"records": [{"state": "done", "updated_at": "2026-12-20T10:01:00Z"}]})
         elif step[0] == 2:
-            # Round 3: short turn done -> done with newer updated_at (Stop).
             fake_rex.set_block(bid, program_status={"records": [{"state": "done", "updated_at": "2026-12-20T10:02:00Z"}]})
         elif step[0] == 3:
-            # Round 4: transcript grew while idle/done with same timestamp (Stop).
             transcript.write_text('{"type":"user"}\n{"type":"assistant"}\n')
         elif step[0] == 4:
-            # Round 5: blocked permission (Notification).
             fake_rex.set_block(bid, program_status={"records": [{"state": "blocked", "kind": "permission"}]})
         elif step[0] == 5:
-            # Round 6: still blocked (dedup -> nothing).
             pass
         elif step[0] == 6:
-            # Round 7: transient server outage (keeps `seen`, emits nothing).
             doc = fake_rex.load()
             doc["server_down"] = True
             fake_rex.save(doc)
         elif step[0] == 7:
-            # Round 8: back to idle, then blocked question on round 9.
             doc = fake_rex.load()
             doc["server_down"] = False
             fake_rex.save(doc)
             fake_rex.set_block(bid, program_status={"records": [{"state": "idle"}]})
         elif step[0] == 8:
-            # Round 9: blocked question (AskUserQuestion).
             fake_rex.set_block(bid, program_status={"records": [{"state": "blocked", "kind": "question"}]})
 
     emitted = []
-    rb.events(emitted.append, sleep=advance, rounds=9, category="agent")
-    names = [json.loads(line)["name"] for line in emitted]
-    assert names == [
+    rb.events(emitted.append, sleep=advance_agent, rounds=9, category="agent")
+    assert [json.loads(line)["name"] for line in emitted] == [
         "agent.hook.Stop",
         "agent.hook.Stop",
         "agent.hook.Stop",
@@ -644,15 +746,48 @@ def test_events_transitions_dedup_short_turns_and_failures(fake_rex, tmp_path, m
         "agent.hook.AskUserQuestion",
     ]
 
-    # Non-agent category emits nothing.
+    # Workspace category emits created, renamed, closed, and selected events (and survives transient outage).
+    ws_step = [0]
+    created_sid = [None]
+
+    def advance_ws(_sec):
+        ws_step[0] += 1
+        if ws_step[0] == 1:
+            created_sid[0], _, _ = fake_rex.add_session("second")
+        elif ws_step[0] == 2:
+            doc = fake_rex.load()
+            doc["sessions"][1]["label"] = "second-renamed"
+            fake_rex.save(doc)
+        elif ws_step[0] == 3:
+            doc = fake_rex.load()
+            doc["server_down"] = True
+            fake_rex.save(doc)
+        elif ws_step[0] == 4:
+            doc = fake_rex.load()
+            doc["server_down"] = False
+            doc["sessions"] = [s for s in doc["sessions"] if s["session_id"] != rex_sid]
+            fake_rex.save(doc)
+
+    ws_emitted = []
+    rb.events(ws_emitted.append, sleep=advance_ws, rounds=5, category="workspace")
+    ws_events = [json.loads(line) for line in ws_emitted]
+    assert [e["name"] for e in ws_events] == [
+        "workspace.created",
+        "workspace.renamed",
+        "workspace.closed",
+        "workspace.selected",
+    ]
+    assert ws_events[2]["workspace_id"] == rb._rex_uuid(rex_sid)
+    assert ws_events[3]["workspace_id"] == rb._rex_uuid(created_sid[0])
+
+    # Unknown category emits nothing.
     other = []
-    rb.events(other.append, sleep=lambda _s: None, rounds=2, category="workspace")
+    rb.events(other.append, sleep=lambda _s: None, rounds=2, category="unknown")
     assert other == []
 
-    # CLI `events` command wires flush & category.
     monkeypatch.setattr(rb, "events", lambda write, category="agent": write(f'{{"cat":"{category}"}}\n'))
-    out, _ = run_cli(["events", "--category", "agent", "--reconnect", "--no-heartbeat"])
-    assert out == '{"cat":"agent"}\n'
+    out, _ = run_cli(["events", "--category", "workspace", "--reconnect", "--no-heartbeat"])
+    assert out == '{"cat":"workspace"}\n'
 
 
 # ── CLI help, unknown command, signal/pipe handling, Python 3.9 check ─────────

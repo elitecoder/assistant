@@ -46,7 +46,16 @@ CHECKS = (
         "bin/assistant-doctor.py",
         "    if cmux_sessions.in_rex():\n        return check_rex(cmux)\n",
         "    if False:\n        return check_rex(cmux)\n",
-        FLEET + "test_doctor_checks_rex_in_cmuxs_place",
+        FLEET + "test_doctor_checks_rex_and_skips_copilot_cmux_hooks_in_rex_mode",
+    ),
+    (
+        "rex doctor skips cmux copilot hooks check when sessions are kept in rex",
+        "bin/assistant-doctor.py",
+        "    if cmux_sessions.in_rex():\n"
+        '        return Check("copilot cmux hooks", SKIP, core=False,\n',
+        "    if False:\n"
+        '        return Check("copilot cmux hooks", SKIP, core=False,\n',
+        FLEET + "test_doctor_checks_rex_and_skips_copilot_cmux_hooks_in_rex_mode",
     ),
     (
         "rex work queue focus never raises the cmux app",
@@ -54,6 +63,27 @@ CHECKS = (
         '    for step in steps if in_rex else [*steps, ["open", "-b", "com.cmuxterm.app"]]:\n',
         '    for step in [*steps, ["open", "-b", "com.cmuxterm.app"]]:\n',
         FLEET + "test_work_queue_open_workspace_selects_rex_session_and_never_opens_cmux_app",
+    ),
+    (
+        "rex backend derives stable UUID refs instead of positional indices",
+        "bin/rex_backend.py",
+        '            "id": _rex_uuid(sid), "ref": _stable_ref("workspace", sid), "index": ws_index,\n',
+        '            "id": _rex_uuid(sid), "ref": f"workspace:{ws_index + 1}", "index": ws_index,\n',
+        BACKEND + "test_refs_are_deterministic_and_never_shift_when_siblings_close_or_panes_split",
+    ),
+    (
+        "rex backend launches new-workspace commands through a login interactive shell",
+        "bin/rex_backend.py",
+        '        args += ["--", shell, "-lic", command]\n',
+        '        args += ["--", "sh", "-c", command]\n',
+        BACKEND + "test_workspace_lifecycle_login_shell_cobra_safety_and_identify",
+    ),
+    (
+        "rex backend labels new sessions via session.set_label to prevent Cobra flag injection",
+        "bin/rex_backend.py",
+        '    args = ["new", "--cwd", cwd, "--json"]\n',
+        '    args = ["new", title, "--cwd", cwd, "--json"]\n',
+        BACKEND + "test_workspace_lifecycle_login_shell_cobra_safety_and_identify",
     ),
     (
         "rex backend passes --autostart=false so checks never launch a server",
@@ -89,7 +119,7 @@ CHECKS = (
         "bin/rex_backend.py",
         "    if not os.path.isdir(cwd):\n",
         "    if False:\n",
-        BACKEND + "test_workspace_lifecycle_and_identify",
+        BACKEND + "test_workspace_lifecycle_login_shell_cobra_safety_and_identify",
     ),
     (
         "rex backend reports missing workspaces in cmux's exact error wording",
@@ -99,18 +129,39 @@ CHECKS = (
         BACKEND + "test_tree_multi_window_multi_block_empty_session_and_non_terminal",
     ),
     (
-        "rex backend preserves text starting with dashes during send",
+        "rex identify returns not_found for a missing workspace so work queue responds 404",
         "bin/rex_backend.py",
-        "        if arg in _PLAIN_FLAGS:\n            flags[arg] = True\n",
-        '        if arg.startswith("--"):\n            flags[arg] = True\n',
+        '        if ws is None:\n            raise Failure("not_found", f"Workspace ref not found: {workspace}")\n',
+        '        if ws is None:\n            raise Failure(*_NO_WORKSPACE)\n',
+        FLEET + "test_work_queue_open_workspace_selects_rex_session_and_never_opens_cmux_app",
+    ),
+    (
+        "rex rpc workspace.list includes current_directory for workspace-watcher",
+        "bin/rex_backend.py",
+        '    if method == "workspace.list":\n        return _workspace_list(tree(details=True))\n',
+        '    if method == "workspace.list":\n        return _workspace_list(tree(details=False))\n',
         BACKEND + "test_read_screen_send_send_key_and_rpc",
+    ),
+    (
+        "rex send preserves flag-shaped payloads like --json and -- verbatim",
+        "bin/rex_backend.py",
+        '        is_send = bool(words) and words[0] == "send"\n',
+        "        is_send = False\n",
+        BACKEND + "test_read_screen_send_send_key_and_rpc",
+    ),
+    (
+        "rex events emits workspace lifecycle events for category workspace",
+        "bin/rex_backend.py",
+        '    if category == "workspace":\n        _workspace_events(write, sleep=sleep, rounds=rounds)\n        return\n',
+        '    if category == "workspace":\n        return\n',
+        BACKEND + "test_events_agent_and_workspace_categories",
     ),
     (
         "rex events deduplicates repeated blocked states",
         "bin/rex_backend.py",
         '                if was_state != "blocked":\n',
         "                if True:\n",
-        BACKEND + "test_events_transitions_dedup_short_turns_and_failures",
+        BACKEND + "test_events_agent_and_workspace_categories",
     ),
     (
         "rex events catches short turns via updated timestamp or transcript growth",
@@ -118,7 +169,7 @@ CHECKS = (
         '                    or (state == "done" and row["status_updated_at"] != was_updated)\n'
         '                    or row["transcript_size"] > was_size):\n',
         "                    ):\n",
-        BACKEND + "test_events_transitions_dedup_short_turns_and_failures",
+        BACKEND + "test_events_agent_and_workspace_categories",
     ),
     (
         "rex backend prefers the chosen resume record over earlier records",
@@ -134,6 +185,6 @@ CHECKS = (
         '                            if row.get("waiting_for") == "question"\n'
         '                            else "agent.hook.Notification")\n',
         '                    name = "agent.hook.Notification"\n',
-        BACKEND + "test_events_transitions_dedup_short_turns_and_failures",
+        BACKEND + "test_events_agent_and_workspace_categories",
     ),
 )

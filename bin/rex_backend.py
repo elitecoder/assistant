@@ -35,6 +35,7 @@ first on PATH is Apple Python 3.9. It uses stdlib only and stays Python 3.9+ saf
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -85,8 +86,10 @@ _VALUE_FLAGS = (
     "--focus", "--id-format", "--session", "--category", "--description", "--after", "--cursor-file",
     "--limit",
 )
+_SEND_FLAGS = ("--workspace", "--surface")
 _PLAIN_FLAGS = ("--json", "--all", "--scrollback", "--force", "--reconnect", "--no-heartbeat", "--no-ack")
 _CHUNK = 2000
+_MAX_WORKERS = 8
 _NO_WORKSPACE = ("invalid_params", "Missing or invalid workspace_id")
 _NO_SURFACE = ("not_found", "Surface not found for the given surface_id")
 
@@ -95,6 +98,7 @@ class Failure(Exception):
     """A command that can't be answered: printed as cmux prints its own, `Error: <code>: <message>`."""
 
     def __init__(self, code: str, message: str):
+        self.code = code
         super().__init__(f"{code}: {message}")
 
 
@@ -174,6 +178,20 @@ def _rex_uuid(raw_id: str) -> str:
     if _UUID_RE.match(tail):
         return tail.upper()
     return str(uuid.uuid5(_NAMESPACE, raw_id)).upper()
+
+
+def _stable_ref(kind: str, rex_id: str) -> str:
+    """Deterministic positive 12-digit ref derived from the Rex object's UUID.
+    Never shifts when sibling sessions, windows, or blocks are added or closed."""
+    num = (uuid.UUID(_rex_uuid(rex_id)).int % 900_000_000_000) + 100_000_000_000
+    return f"{kind}:{num}"
+
+
+def _parallel(fn, items: list) -> list:
+    if len(items) <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 def _parse_iso(value) -> Optional[float]:
@@ -276,25 +294,46 @@ def _window_blocks(window: dict) -> list:
     return out
 
 
-def tree(details: bool = True) -> dict:
-    """Every Rex session, window, and block, as cmux's `tree --all --json` document.
+def tree(details: bool = True, workspace=None, strict: bool = True) -> dict:
+    """Rex sessions, windows, and blocks as cmux's `tree --all --json` document.
+    With `workspace`, resolves from `rex ls --json` first and inspects only that session.
     With `details=False`, skips per-block `process`/`title` calls and `ps` tty resolution."""
-    status = _json_cmd("api", "call", "server.status")
-    listed = _json_cmd("ls", "--json")
+    status, listed = _parallel(lambda cmd: _json_cmd(*cmd), [
+        ("api", "call", "server.status"),
+        ("ls", "--json"),
+    ])
     raw_sessions = listed.get("sessions")
     if not isinstance(raw_sessions, list):
         raise Failure("rex_error", "rex ls returned no sessions list")
-    inspected_sessions = []
-    all_pids = []
-    block_meta = {}
+    entries = []
     for entry in raw_sessions:
         if not isinstance(entry, dict):
             continue
         sid = entry.get("session_id")
         if not isinstance(sid, str) or not sid:
             continue
-        detail = _json_cmd("session", "inspect", sid, "--json")
-        inspected_sessions.append((entry, detail))
+        ws_index = len(entries)
+        stub = {
+            "id": _rex_uuid(sid),
+            "ref": _stable_ref("workspace", sid),
+            "title": str(entry.get("label") or "").strip() or "Terminal",
+            "rex_session_id": sid,
+        }
+        entries.append((ws_index, entry, stub))
+    if workspace is not None:
+        entries = [item for item in entries if _matches(item[2], workspace, rex_key="rex_session_id", allow_title=True)]
+        if not entries:
+            if strict:
+                raise Failure(*_NO_WORKSPACE)
+            return {"windows": []}
+    if not entries:
+        return {"windows": []}
+    details_list = _parallel(lambda item: _json_cmd("session", "inspect", item[1]["session_id"], "--json"), entries)
+    inspected_sessions = [(ws_index, entry, detail) for (ws_index, entry, _), detail in zip(entries, details_list)]
+    terminal_blocks = []
+    block_meta = {}
+    for _, entry, detail in inspected_sessions:
+        sid = entry["session_id"]
         for win in detail.get("windows") or []:
             if not isinstance(win, dict):
                 continue
@@ -302,24 +341,25 @@ def tree(details: bool = True) -> dict:
                 bid = block["block_id"]
                 if _is_terminal_block(block):
                     if details:
-                        proc = _block_call(sid, bid, "process")
-                        title_doc = _block_call(sid, bid, "title")
-                        pids, fg_pid, cwd = _proc_info(proc)
-                        all_pids.extend(pids)
-                        title = str(title_doc.get("title") or block.get("label") or "")
-                        block_meta[(sid, bid)] = (pids, fg_pid, cwd, title, "terminal")
+                        terminal_blocks.append((sid, bid, block))
                     else:
                         block_meta[(sid, bid)] = ([], None, "", str(block.get("label") or ""), "terminal")
                 else:
                     kind = str(block.get("flavor") or block.get("creator_name") or "other")
                     block_meta[(sid, bid)] = ([], None, "", str(block.get("label") or ""), kind)
-    if not inspected_sessions:
-        return {"windows": []}
+    all_pids = []
+    if terminal_blocks:
+        calls = [(sid, bid, method) for sid, bid, _ in terminal_blocks for method in ("process", "title")]
+        results = _parallel(lambda c: _block_call(c[0], c[1], c[2]), calls)
+        for index, (sid, bid, block) in enumerate(terminal_blocks):
+            proc, title_doc = results[index * 2], results[index * 2 + 1]
+            pids, fg_pid, cwd = _proc_info(proc)
+            all_pids.extend(pids)
+            title = str(title_doc.get("title") or block.get("label") or "")
+            block_meta[(sid, bid)] = (pids, fg_pid, cwd, title, "terminal")
     ttys = _ps_ttys(all_pids)
     workspaces = []
-    pane_counter = 0
-    surface_counter = 0
-    for ws_index, (entry, detail) in enumerate(inspected_sessions):
+    for ws_index, entry, detail in inspected_sessions:
         sid = entry["session_id"]
         active_win_id = detail.get("active_window_id")
         raw_windows = [w for w in (detail.get("windows") or []) if isinstance(w, dict) and w.get("window_id")]
@@ -328,17 +368,15 @@ def tree(details: bool = True) -> dict:
         ws_surface_index = 0
         ws_cwd = ""
         for p_index, win in enumerate(raw_windows):
-            pane_counter += 1
             wid = win["window_id"]
             pane_id = _rex_uuid(wid)
-            pane_ref = f"pane:{pane_counter}"
+            pane_ref = _stable_ref("pane", wid)
             pane_focused = (wid == active_win_id) if has_active else (p_index == 0)
             focused_bid = win.get("focused_block_id")
             blocks = _window_blocks(win)
             has_focused_block = any(b["block_id"] == focused_bid for b in blocks)
             surfaces = []
             for s_in_pane, block in enumerate(blocks):
-                surface_counter += 1
                 bid = block["block_id"]
                 pids, fg_pid, cwd, title, stype = block_meta[(sid, bid)]
                 selected_in_pane = (bid == focused_bid) if has_focused_block else (s_in_pane == 0)
@@ -349,7 +387,7 @@ def tree(details: bool = True) -> dict:
                 elif not ws_cwd and cwd:
                     ws_cwd = cwd
                 surfaces.append({
-                    "id": _rex_uuid(bid), "ref": f"surface:{surface_counter}",
+                    "id": _rex_uuid(bid), "ref": _stable_ref("surface", bid),
                     "index": ws_surface_index, "index_in_pane": s_in_pane,
                     "pane_id": pane_id, "pane_ref": pane_ref,
                     "title": title, "tty": tty, "type": stype, "url": None,
@@ -374,16 +412,17 @@ def tree(details: bool = True) -> dict:
         selected_ws = ws_index == 0
         ws_title = str(detail.get("label") or entry.get("label") or "").strip() or "Terminal"
         workspaces.append({
-            "id": _rex_uuid(sid), "ref": f"workspace:{ws_index + 1}", "index": ws_index,
+            "id": _rex_uuid(sid), "ref": _stable_ref("workspace", sid), "index": ws_index,
             "title": ws_title, "selected": selected_ws, "active": selected_ws,
             "pinned": False, "description": None, "current_directory": ws_cwd,
             "rex_session_id": sid, "panes": panes,
         })
+    selected = next((ws for ws in workspaces if ws["selected"]), workspaces[0])
     win_id = _rex_uuid(str(status.get("instance_id") or "rex-window:1"))
     return {"windows": [{
         "id": win_id, "ref": "window:1", "index": 0, "title": "Rex",
-        "selected_workspace_id": workspaces[0]["id"],
-        "selected_workspace_ref": workspaces[0]["ref"],
+        "selected_workspace_id": selected["id"],
+        "selected_workspace_ref": selected["ref"],
         "workspace_count": len(workspaces),
         "workspaces": workspaces,
     }]}
@@ -476,22 +515,32 @@ def _where(ws: dict, surface: dict) -> dict:
 # ── workspaces ────────────────────────────────────────────────────────────────
 
 def new_workspace(cwd, title, command) -> str:
-    """Create a Rex session in `cwd` labeled `title` (running `command` if given) and return its workspace:N ref."""
+    """Create a Rex session in `cwd`, label it via `session.set_label` (immune to Cobra flag
+    injection), and run `command` through the user's login interactive shell so aliases expand."""
     cwd = cwd or os.path.expanduser("~")
     if not os.path.isdir(cwd):
         raise Failure("invalid_params", f"cwd is not a folder: {cwd}")
     title = title or "Terminal"
-    args = ["new", title, "--cwd", cwd, "--json"]
+    args = ["new", "--cwd", cwd, "--json"]
     if command:
-        args += ["--", "sh", "-c", command]
+        shell = (os.environ.get("SHELL") or "").strip() or "/bin/zsh"
+        args += ["--", shell, "-lic", command]
     created = _json_cmd(*args)
     session_id = created.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         raise Failure("rex_error", "rex new returned no session_id")
-    for ws in _workspaces(tree(details=False)):
-        if ws["rex_session_id"] == session_id:
-            return ws["ref"]
-    raise Failure("rex_error", f"created session {session_id} not found in session list")
+    try:
+        _json_cmd(
+            "api", "call", "-s", session_id, "session.set_label",
+            json.dumps({"session_id": session_id, "label": title}),
+        )
+    except Failure:
+        _rex("session", "kill", session_id)
+        raise
+    found = _workspaces(tree(details=False, workspace=session_id, strict=False))
+    if not found:
+        raise Failure("rex_error", f"created session {session_id} not found in session list")
+    return found[0]["ref"]
 
 
 def select_workspace(ws: dict) -> None:
@@ -596,6 +645,13 @@ def _session_for_surface(ws: dict, surface: dict) -> Optional[dict]:
     owner = rec.get("owner") if isinstance(rec.get("owner"), dict) else {}
     owner_pid = owner.get("pid")
     pid = owner_pid if type(owner_pid) is int and owner_pid > 0 else surface.get("foreground_pid")
+    cwd = rec.get("cwd") or surface.get("cwd") or None
+    if pid is None or cwd is None:
+        _, fg_pid, proc_cwd = _proc_info(_block_call(sid_rex, bid_rex, "process"))
+        if pid is None:
+            pid = fg_pid
+        if cwd is None and proc_cwd:
+            cwd = proc_cwd
     started = _parse_iso(rec.get("reported_at"))
     status_updated = _parse_iso(status_rec.get("updated_at"))
     try:
@@ -605,7 +661,6 @@ def _session_for_surface(ws: dict, surface: dict) -> Optional[dict]:
     written = on_disk.st_mtime if on_disk else None
     times = [t for t in (started, status_updated, written) if t is not None]
     updated = max(times) if times else None
-    cwd = rec.get("cwd") or surface.get("cwd") or None
     cmd = rec.get("command")
     launch_args = [str(item) for item in cmd] if isinstance(cmd, list) else []
     return {
@@ -628,23 +683,68 @@ def _session_for_surface(ws: dict, surface: dict) -> Optional[dict]:
 
 def sessions(doc: dict) -> list:
     """Live agent sessions across all Rex terminal blocks, as cmux `sessions list` rows."""
-    out = []
-    for ws in _workspaces(doc):
-        for surface in _surfaces(ws):
-            row = _session_for_surface(ws, surface)
-            if row is not None:
-                out.append(row)
-    return out
+    pairs = [(ws, surface) for ws in _workspaces(doc) for surface in _surfaces(ws) if surface["type"] == "terminal"]
+    return [row for row in _parallel(lambda pair: _session_for_surface(pair[0], pair[1]), pairs) if row is not None]
+
+
+def _workspace_events(write, sleep=time.sleep, rounds=None) -> None:
+    """Emit cmux workspace lifecycle events (`workspace.created|renamed|selected|closed`) from Rex."""
+    seen = None
+    seen_selected = None
+    count = 0
+    while rounds is None or count < rounds:
+        count += 1
+        try:
+            live = _workspaces(tree(details=False))
+        except Failure:
+            live = None
+        if live is not None:
+            now = {ws["id"]: (ws["ref"], ws["title"]) for ws in live}
+            now_selected = next((ws["id"] for ws in live if ws["selected"]), None)
+            if seen is not None:
+                for wid, (ref, title) in now.items():
+                    if wid not in seen:
+                        write(json.dumps({
+                            "type": "event", "name": "workspace.created", "category": "workspace",
+                            "workspace_id": wid,
+                            "payload": {"workspace_id": wid, "workspace_ref": ref, "title": title},
+                        }) + "\n")
+                    elif seen[wid][1] != title:
+                        write(json.dumps({
+                            "type": "event", "name": "workspace.renamed", "category": "workspace",
+                            "workspace_id": wid,
+                            "payload": {"workspace_id": wid, "workspace_ref": ref, "title": title},
+                        }) + "\n")
+                for wid, (ref, title) in seen.items():
+                    if wid not in now:
+                        write(json.dumps({
+                            "type": "event", "name": "workspace.closed", "category": "workspace",
+                            "workspace_id": wid,
+                            "payload": {"workspace_id": wid, "workspace_ref": ref, "title": title},
+                        }) + "\n")
+                if now_selected is not None and now_selected != seen_selected and now_selected in now:
+                    ref, title = now[now_selected]
+                    write(json.dumps({
+                        "type": "event", "name": "workspace.selected", "category": "workspace",
+                        "workspace_id": now_selected,
+                        "payload": {"workspace_id": now_selected, "workspace_ref": ref, "title": title},
+                    }) + "\n")
+            seen, seen_selected = now, now_selected
+        if rounds is None or count < rounds:
+            sleep(EVENTS_POLL_SEC)
 
 
 def events(write, sleep=time.sleep, rounds=None, category="agent") -> None:
-    """Emit cmux-compatible agent events from Rex `program_status` transitions, one JSON line each."""
+    """Emit cmux-compatible agent or workspace events from Rex, one JSON line each."""
+    if category == "workspace":
+        _workspace_events(write, sleep=sleep, rounds=rounds)
+        return
     seen = {}
     count = 0
     while rounds is None or count < rounds:
         count += 1
         try:
-            live = sessions(tree()) if category == "agent" else None
+            live = sessions(tree(details=False)) if category == "agent" else None
         except Failure:
             live = None
         now = {}
@@ -699,7 +799,12 @@ def _context(doc: dict, ws: dict, surface: Optional[dict]) -> dict:
 def identify(doc: dict, workspace=None) -> dict:
     """cmux `identify`: caller is the block reported by `rex whoami --json`, or `workspace`'s focused block."""
     if workspace:
-        ws = find_workspace(doc, workspace)
+        ws = next(
+            (w for w in _workspaces(doc) if _matches(w, workspace, rex_key="rex_session_id", allow_title=True)),
+            None,
+        )
+        if ws is None:
+            raise Failure("not_found", f"Workspace ref not found: {workspace}")
         focused = next((s for s in _surfaces(ws) if s["focused"]), None)
         return {"caller": _context(doc, ws, focused)}
     who = _json_cmd("whoami", "--json", keep_context=True)
@@ -721,10 +826,23 @@ def identify(doc: dict, workspace=None) -> dict:
 # ── the command line ──────────────────────────────────────────────────────────
 
 def _parse(argv: list) -> tuple:
-    """(positional words, {flag: value}) of a cmux command line."""
+    """(positional words, {flag: value}) of a cmux command line.
+    For `send`, only `--workspace` and `--surface` before the payload are parsed as flags, so
+    payloads like `--json`, `--all`, `--force`, or `--` are sent verbatim."""
     words, flags, index = [], {}, 0
     while index < len(argv):
         arg = argv[index]
+        is_send = bool(words) and words[0] == "send"
+        if is_send:
+            if arg == "--" and index + 1 < len(argv):
+                words += argv[index + 1:]
+                break
+            if arg in _SEND_FLAGS and index + 1 < len(argv):
+                flags[arg] = argv[index + 1]
+                index += 2
+                continue
+            words += argv[index:]
+            break
         if arg == "--":
             words += argv[index + 1:]
             break
@@ -775,10 +893,11 @@ def _tree_text(doc: dict) -> str:
 
 def _rpc(method: str, params: dict) -> dict:
     if method == "workspace.list":
-        return _workspace_list(tree(details=False))
+        return _workspace_list(tree(details=True))
     if method not in ("surface.read_text", "surface.send_text", "surface.send_key"):
         raise Failure("method_not_found", "Unknown method")
-    ws, surface = find_surface(tree(details=False), params.get("surface_id"), params.get("workspace_id"))
+    ws_target = params.get("workspace_id")
+    ws, surface = find_surface(tree(details=False, workspace=ws_target), params.get("surface_id"), ws_target)
     answer = _where(ws, surface)
     if isinstance(params.get("surface_id"), str) and params["surface_id"].startswith("surface:"):
         answer["surface_ref"] = params["surface_id"]
@@ -806,14 +925,11 @@ def run(argv: list, out=None) -> int:
         _json_cmd("api", "call", "server.status")
         out.write("PONG\n")
     elif command == "tree":
-        doc = tree()
-        if workspace:
-            ws = find_workspace(doc, workspace)
-            doc = {"windows": [dict(window, workspaces=[ws], workspace_count=1)
-                               for window in doc["windows"] if ws in window["workspaces"]]}
+        doc = tree(details=True, workspace=workspace)
         out.write(_json(doc) if as_json else _tree_text(doc))
     elif command == "identify":
-        out.write(_json(identify(tree(details=False), workspace)))
+        doc = tree(details=False, workspace=workspace, strict=False) if workspace else tree(details=False)
+        out.write(_json(identify(doc, workspace)))
     elif command == "focus-window":
         _workspace_list(tree(details=False), flags.get("--window") or "(none)")
         out.write("OK\n")
@@ -833,9 +949,9 @@ def run(argv: list, out=None) -> int:
             f"{'*' if pane['focused'] else ' '} {pane['ref']}  "
             f"[{pane['surface_count']} {'surface' if pane['surface_count'] == 1 else 'surfaces'}]"
             f"{'  [focused]' if pane['focused'] else ''}\n"
-            for pane in find_workspace(tree(details=False), workspace)["panes"]))
+            for pane in find_workspace(tree(details=False, workspace=workspace), workspace)["panes"]))
     elif command == "list-pane-surfaces":
-        ws = find_workspace(tree(details=False), workspace)
+        ws = find_workspace(tree(details=False, workspace=workspace), workspace)
         wanted = flags.get("--pane")
         panes = [pane for pane in ws["panes"] if (_matches(pane, wanted, rex_key="rex_window_id") if wanted else pane["focused"])]
         out.write("".join(
@@ -843,29 +959,29 @@ def run(argv: list, out=None) -> int:
             f"{'  [selected]' if surface['selected'] else ''}\n"
             for pane in panes for surface in pane["surfaces"]))
     elif command == "read-screen":
-        _, surface = find_surface(tree(details=False), flags.get("--surface"), workspace)
+        _, surface = find_surface(tree(details=False, workspace=workspace), flags.get("--surface"), workspace)
         out.write(read_text(surface, flags.get("--lines"), bool(flags.get("--scrollback"))) + "\n")
     elif command == "new-workspace":
         out.write(f"OK {new_workspace(flags.get('--cwd'), flags.get('--name'), flags.get('--command'))}\n")
     elif command == "close-workspace":
-        _must("session", "kill", find_workspace(tree(details=False), workspace)["rex_session_id"])
+        _must("session", "kill", find_workspace(tree(details=False, workspace=workspace), workspace)["rex_session_id"])
         out.write("OK\n")
     elif command == "select-workspace":
-        select_workspace(find_workspace(tree(details=False), workspace))
+        select_workspace(find_workspace(tree(details=False, workspace=workspace), workspace))
         out.write("OK\n")
     elif command in ("send", "send-key") and rest:
-        _, surface = find_surface(tree(details=False), flags.get("--surface"), workspace)
+        _, surface = find_surface(tree(details=False, workspace=workspace), flags.get("--surface"), workspace)
         send_text(surface, " ".join(rest)) if command == "send" else send_key(surface, rest[0])
         out.write("OK\n")
     elif (command, rest[:1]) == ("sessions", ["list"]):
-        rows = [row for row in sessions(tree())
+        rows = [row for row in sessions(tree(details=False))
                 if not flags.get("--session") or row["session_id"] == flags["--session"]]
         out.write(_json({
             "sessions": rows, "total_matches": len(rows), "limit": None,
             "state_dir": None, "stores": [],
         }))
     elif (command, rest[:2]) == ("surface", ["resume", "show"]):
-        doc = tree(details=False)
+        doc = tree(details=False, workspace=workspace)
         ws, surface = find_surface(doc, flags.get("--surface"), workspace)
         answer = {"surface_ref": surface["ref"], "workspace_ref": ws["ref"], "pane_ref": surface["pane_ref"]}
         row = _session_for_surface(ws, surface)

@@ -421,6 +421,9 @@ def check_copilot_hooks() -> Check:
     if not agent_session.copilot_chosen():
         return Check("copilot cmux hooks", SKIP, core=False,
                      detail="Copilot isn't picked anywhere")
+    if cmux_sessions.in_rex():
+        return Check("copilot cmux hooks", SKIP, core=False,
+                     detail="sessions are kept in Rex, which reads Copilot sessions natively without cmux hooks")
     if agent_session.copilot_hooks_installed(HOME):
         return Check("copilot cmux hooks", PASS, core=False,
                      detail=str(agent_session.copilot_hooks_file(HOME)))

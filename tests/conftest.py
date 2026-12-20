@@ -55,6 +55,7 @@ import agent_session  # noqa: E402
 # test module imports, so import-time CMUX_BIN constants pick it up too; a test
 # that needs a fake cmux still overrides it with monkeypatch.setenv.
 os.environ["CMUX_BIN"] = str(_ROOT / "tests" / "no-real-cmux-in-tests")
+os.environ["ASSISTANT_REX_BIN"] = str(_ROOT / "tests" / "no-real-rex-in-tests")
 
 # Drop the pulse knobs an operator sets for the whole login session (for
 # example with `launchctl setenv`), so tests see the shipped defaults. With
@@ -63,7 +64,8 @@ os.environ["CMUX_BIN"] = str(_ROOT / "tests" / "no-real-cmux-in-tests")
 # test module imports, so import-time constants read the defaults too; a test
 # that needs a knob still sets it with monkeypatch.setenv.
 for _knob in ("ASSISTANT_OBSERVER_HOLD_ACTIONS", "OBSERVER_MODEL", "OBSERVER_AUDIT",
-              "OBSERVER_EVERY_MIN", "ASSISTANT_SESSION_BACKEND", "ASSISTANT_REX_BIN"):
+              "OBSERVER_EVERY_MIN", "ASSISTANT_SESSION_BACKEND",
+              "REX_BIN", "REX_BIN_DIR", "REX_SESSION", "REX_WINDOW", "REX_BLOCK", "REX_CLIENT"):
     os.environ.pop(_knob, None)
 
 # The same for the variables that say where Assistant keeps its data: one set for the login session would
