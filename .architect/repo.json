@@ -12,8 +12,8 @@
       "timeoutMinutes": 5
     },
     "unit": {
-      "run": "python3 tests/architect_verify.py unit",
-      "timeoutMinutes": 60
+      "run": "python3 tests/architect_verify.py unit --path {path}",
+      "timeoutMinutes": 10
     },
     "lintVerify": {
       "run": "python3 tests/architect_verify.py preflight",

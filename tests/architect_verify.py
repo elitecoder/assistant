@@ -14,7 +14,7 @@ import sys
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable, Mapping, Sequence, TextIO
+from typing import Callable, Mapping, Optional, Sequence, TextIO
 
 REPO = Path(__file__).resolve().parents[1]
 WORKTREE_LINK_PATHS = (".venv", "tests/node_modules", "slack-reactor/node_modules")
@@ -58,7 +58,7 @@ _GIT_ENV_DROP = frozenset({
 })
 
 Runner = Callable[..., subprocess.CompletedProcess]
-Which = Callable[[str], str | None]
+Which = Callable[[str], Optional[str]]
 
 
 def _clean_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -120,9 +120,17 @@ def worktree_setup(
         src = primary / rel
         dst = wt / rel
         if dst.is_symlink():
+            if not dst.exists():
+                if src.exists():
+                    dst.unlink()
+                    dst.symlink_to(src, target_is_directory=src.is_dir())
+                    print(f"worktree-setup: repaired broken symlink: {rel} -> {src}", file=out)
+                else:
+                    print(f"worktree-setup: broken symlink (absent in main checkout): {rel}", file=out)
+                continue
             try:
                 same_target = dst.resolve() == src.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 same_target = False
             if same_target:
                 print(f"worktree-setup: already linked: {rel} -> {src}", file=out)
@@ -282,21 +290,41 @@ def run_unit(
     repo: Path,
     extra_pytest_args: Sequence[str] = (),
     *,
+    target_path: str | None = None,
     runner: Runner = subprocess.run,
     which: Which = shutil.which,
     executable: str | None = None,
     err_stream: TextIO | None = None,
 ) -> int:
-    """Run the full Python pytest suite and Slack reactor Node test suite."""
+    """Run one test file when ``target_path`` is set, else full Python pytest + Slack reactor Node tests."""
     err = sys.stderr if err_stream is None else err_stream
+    extra = list(extra_pytest_args)
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+
+    if target_path:
+        if target_path.endswith((".js", ".mjs", ".cjs")):
+            node_bin = which("node")
+            if not node_bin:
+                print("unit: `node` is not on PATH.", file=err)
+                return 2
+            node_res = runner([node_bin, "--test", target_path], cwd=repo, check=False)
+            return node_res.returncode
+        python_cmd = resolve_python_cmd(
+            repo,
+            UNIT_REQUIRED_MODULES,
+            runner=runner,
+            which=which,
+            executable=executable,
+        )
+        py_res = runner([*python_cmd, "-m", "pytest", target_path, "-q", *extra], cwd=repo, check=False)
+        return py_res.returncode
+
     node_bin = which("node")
     if not node_bin:
         print("unit: `node` is not on PATH.", file=err)
         return 2
     reactor_tests = collect_reactor_tests(repo)
-    extra = list(extra_pytest_args)
-    if extra and extra[0] == "--":
-        extra = extra[1:]
     python_cmd = resolve_python_cmd(
         repo,
         UNIT_REQUIRED_MODULES,
@@ -452,7 +480,8 @@ def build_parser() -> argparse.ArgumentParser:
     wt_p = sub.add_parser("worktree-setup", help="Symlink shared dev deps from the primary checkout.")
     wt_p.add_argument("--main-repo", type=Path, default=None, help="Override primary checkout root.")
 
-    unit_p = sub.add_parser("unit", help="Run Python pytest suite and Slack reactor Node tests.")
+    unit_p = sub.add_parser("unit", help="Run Python pytest suite and Slack reactor Node tests (or one --path).")
+    unit_p.add_argument("--path", dest="target_path", default=None, help="Run one specific .py or .js test file.")
     unit_p.add_argument("pytest_args", nargs=argparse.REMAINDER, help="Extra pytest args (prefix with --).")
 
     pre_p = sub.add_parser("preflight", help="Run the full quality.yml verification chain.")
@@ -475,7 +504,7 @@ def main(
         if args.command == "worktree-setup":
             return worktree_setup(root, main_repo=args.main_repo, runner=runner)
         if args.command == "unit":
-            return run_unit(root, args.pytest_args, runner=runner, which=which)
+            return run_unit(root, args.pytest_args, target_path=args.target_path, runner=runner, which=which)
         if args.command == "preflight":
             return run_preflight(
                 root,

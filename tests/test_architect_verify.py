@@ -449,6 +449,62 @@ def test_preflight_keeps_explicit_report_dir_uses_chrome_fallback_and_fails_clos
 # ─── .architect/repo.json contract ───────────────────────────────────────────
 
 
+def test_worktree_setup_repairs_broken_symlinks_and_handles_symlink_loops(tmp_path: Path):
+    main_repo = tmp_path / "main"
+    worktree = tmp_path / "wt"
+    (main_repo / "tests" / "node_modules" / "pkg").mkdir(parents=True)
+    # .venv intentionally absent in main_repo; tests/node_modules exists; slack-reactor/node_modules loops.
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "slack-reactor").mkdir(parents=True)
+
+    # Broken symlink whose source does NOT exist in main_repo -> must not report "already linked".
+    (worktree / ".venv").symlink_to(main_repo / ".venv")
+    # Broken symlink whose target moved, while main_repo/tests/node_modules exists -> repaired.
+    (worktree / "tests" / "node_modules").symlink_to(tmp_path / "deleted-old-target")
+    # Self-referential symlink loop -> must not crash under Python 3.9-3.12 (RuntimeError) or 3.13+ (OSError).
+    loop_path = worktree / "slack-reactor" / "node_modules"
+    loop_path.symlink_to(loop_path)
+
+    out = io.StringIO()
+    assert architect_verify.worktree_setup(worktree, main_repo=main_repo, stream=out) == 0
+    text = out.getvalue()
+    assert "broken symlink (absent in main checkout): .venv" in text
+    assert "already linked: .venv" not in text
+    assert "repaired broken symlink: tests/node_modules" in text
+    assert (worktree / "tests" / "node_modules").exists()
+    assert (worktree / "tests" / "node_modules").resolve() == (main_repo / "tests" / "node_modules").resolve()
+    assert "broken symlink (absent in main checkout): slack-reactor/node_modules" in text
+
+
+def test_unit_targeted_path_runs_single_py_or_js_file(tmp_path: Path):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        if len(argv) >= 2 and argv[1] == "-c":
+            return _done(0)
+        calls.append(list(argv))
+        return _done(0)
+
+    assert architect_verify.run_unit(
+        tmp_path,
+        target_path="tests/test_architect_verify.py",
+        runner=fake_run,
+        which=lambda _n: None,  # node not needed for a single .py test
+        executable="/py",
+    ) == 0
+    assert calls == [["/py", "-m", "pytest", "tests/test_architect_verify.py", "-q"]]
+
+    calls.clear()
+    assert architect_verify.run_unit(
+        tmp_path,
+        target_path="slack-reactor/test/a.test.js",
+        runner=fake_run,
+        which=lambda name: "/usr/bin/node" if name == "node" else None,
+        executable="/py",
+    ) == 0
+    assert calls == [["/usr/bin/node", "--test", "slack-reactor/test/a.test.js"]]
+
+
 def test_repo_json_matches_architect_schema_and_points_to_wrapper():
     cfg_path = REPO / ".architect" / "repo.json"
     assert cfg_path.is_file()
@@ -463,18 +519,18 @@ def test_repo_json_matches_architect_schema_and_points_to_wrapper():
     assert cfg["packs"] == []
 
     expected_slots = {
-        "worktreeSetup": "worktree-setup",
-        "unit": "unit",
-        "lintVerify": "preflight",
+        "worktreeSetup": ["python3", "tests/architect_verify.py", "worktree-setup"],
+        "unit": ["python3", "tests/architect_verify.py", "unit", "--path", "{path}"],
+        "lintVerify": ["python3", "tests/architect_verify.py", "preflight"],
     }
     assert set(cfg["commands"]) == set(expected_slots)
-    for slot, subcmd in expected_slots.items():
+    for slot, expected_tokens in expected_slots.items():
         entry = cfg["commands"][slot]
         assert isinstance(entry, dict)
         run = entry["run"]
         assert isinstance(run, str) and run.strip()
         assert not (set(run) & SHELL_CHARS), f"{slot} contains shell metacharacter"
         tokens = shlex.split(run)
-        assert tokens == ["python3", "tests/architect_verify.py", subcmd]
+        assert tokens == expected_tokens
         timeout = entry["timeoutMinutes"]
         assert isinstance(timeout, int) and not isinstance(timeout, bool) and timeout >= 1
