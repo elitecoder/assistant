@@ -137,7 +137,7 @@ walkthrough, see [ONBOARDING.md](ONBOARDING.md).
 - `git`
 - Python 3.11 or later
 - The [Claude Code CLI](https://claude.ai/code)
-- The cmux app, for the workspace features
+- The cmux app, for the workspace features — or [Rex](docs/configuration.md#sessions-in-rex) (`{"sessions": {"backend": "rex"}}`)
 - [`uv`](https://docs.astral.sh/uv/) (optional; it makes setup faster)
 
 ## Learn more

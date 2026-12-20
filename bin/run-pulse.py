@@ -40,6 +40,7 @@ STARTUP_FILES = (PULSE, BIN.parent / "src/assistant/__init__.py",
                  BIN.parent / "src/assistant/model_tiers.py",
                  BIN.parent / "src/assistant/pointers.py",
                  BIN.parent / "src/assistant/redact.py",
+                 BIN.parent / "src/assistant/session_backend.py",
                  BIN.parent / "src/assistant/session_effects.py",
                  BIN.parent / "src/assistant/session_gate.py",
                  BIN.parent / "src/assistant/transcript_slice.py")

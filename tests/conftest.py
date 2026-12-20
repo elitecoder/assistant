@@ -63,7 +63,7 @@ os.environ["CMUX_BIN"] = str(_ROOT / "tests" / "no-real-cmux-in-tests")
 # test module imports, so import-time constants read the defaults too; a test
 # that needs a knob still sets it with monkeypatch.setenv.
 for _knob in ("ASSISTANT_OBSERVER_HOLD_ACTIONS", "OBSERVER_MODEL", "OBSERVER_AUDIT",
-              "OBSERVER_EVERY_MIN"):
+              "OBSERVER_EVERY_MIN", "ASSISTANT_SESSION_BACKEND", "ASSISTANT_REX_BIN"):
     os.environ.pop(_knob, None)
 
 # The same for the variables that say where Assistant keeps its data: one set for the login session would

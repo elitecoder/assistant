@@ -39,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import agent_session  # noqa: E402
+import cmux_sessions  # noqa: E402
 import comms_lib  # noqa: E402
 from assistant import mode  # noqa: E402
 
@@ -97,10 +98,21 @@ def check_git() -> Check:
     )
 
 
+def check_rex(cli: str) -> Check:
+    # Sessions are kept in Rex here (assistant.session_backend), so Rex is CORE in cmux's place.
+    rc, _out, err = comms_lib.run_cmd([cli, "ping"], timeout=10)
+    if rc == 0:
+        return Check("rex", PASS, core=True, detail="sessions are kept in Rex (ping ok)")
+    return Check("rex", FAIL, core=True, detail=f"sessions are kept in Rex, and it doesn't answer: {err.strip()}",
+                 remedy="start Rex (open -a Rex), or set ASSISTANT_REX_BIN to the rex binary path")
+
+
 def check_cmux() -> Check:
     # cmux is CORE: pulse dispatches work into cmux workspaces, and the warm
     # comms session lives in one. Non-destructive: existence + `cmux ping`.
     cmux = str(comms_lib.Paths.from_env().cmux_bin)
+    if cmux_sessions.in_rex():
+        return check_rex(cmux)
     if not Path(cmux).exists():
         return Check("cmux app", FAIL, core=True, detail=f"missing at {cmux}",
                      remedy="install cmux.app, or set CMUX_BIN to its cmux binary")
