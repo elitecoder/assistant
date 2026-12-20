@@ -41,8 +41,11 @@ evals/observer/last-run.log
 
 evals/observer/last-run.log
 
-# slack-reactor Node deps (reinstalled by spawn-slack-reactor.sh)
-slack-reactor/node_modules/
+# Local Python virtual environment (real directory or linked-worktree symlink)
+.venv
+
+# slack-reactor Node deps (reinstalled by spawn-slack-reactor.sh, or symlinked in linked worktrees)
+slack-reactor/node_modules
 slack-reactor/package-lock.json
 
 # mem0 semantic-memory venv (Python 3.12; mem0ai + chroma + boto3 + fastembed).
