@@ -11,7 +11,7 @@
 # ~/.zprofile at runtime. Same pattern as spawn-slack-reactor.sh.
 set -euo pipefail
 
-[ -f "$HOME/.zprofile" ] && . "$HOME/.zprofile" >/dev/null 2>&1 || true
+[ -f "$HOME/.zprofile" ] && { set +u; . "$HOME/.zprofile"; set -u; } >/dev/null 2>&1 || true
 
 REPO_DIR="$(cd "$(dirname "${(%):-%x}")/.." && pwd)"
 PYTHON="$(command -v python3 || echo /opt/homebrew/bin/python3)"
