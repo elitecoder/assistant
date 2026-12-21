@@ -13,7 +13,9 @@
 # Installs npm deps on first run if node_modules is absent (idempotent).
 set -euo pipefail
 
+set +u
 [ -f "$HOME/.zprofile" ] && . "$HOME/.zprofile" >/dev/null 2>&1 || true
+set -u
 
 PKG_DIR="$(cd "$(dirname "${(%):-%x}")/../slack-reactor" && pwd)"
 NODE="$(command -v node || echo /opt/homebrew/bin/node)"

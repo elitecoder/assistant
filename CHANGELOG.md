@@ -9,6 +9,13 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 
 ## [Unreleased]
 
+### Fixed
+- Start Slack comms and slack-reactor even when `~/.zprofile` reads an unset
+  variable. The launchers loaded the profile with unset-variable checks on, so
+  one such line stopped the profile before it set the Slack tokens and the Node
+  path. Both services then failed on every restart, and no Slack workspace
+  opened. The launchers now turn those checks off while the profile loads.
+
 ### Changed
 - Offer a quiet Slack save to clear only with proof. The Work queue's rules
   judged saves by who spoke last and how long a thread was quiet, and offered
