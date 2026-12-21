@@ -21,7 +21,8 @@ from run_python_coverage import PYTHON_SOURCE_DIRS, canonical_report_hash
 # Shell files with no line-coverage tool; each changed code hunk needs a
 # mutation_smoke check that breaks only changed code lines in it. A check can
 # still be written to dodge this, so review new checks like any test.
-MUTATION_PROVEN = {"install.sh", "install-bootstrap.sh", "bin/assistant-comms-setup.sh"}
+MUTATION_PROVEN = {"install.sh", "install-bootstrap.sh", "bin/assistant-comms-setup.sh",
+                   "bin/spawn-comms-listen.sh", "bin/spawn-slack-reactor.sh"}
 
 # Browser JavaScript kept as one raw string literal in a Python file:
 # (file, the variable it's assigned to, its name in errors). Changed lines in
