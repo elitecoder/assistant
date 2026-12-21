@@ -2,8 +2,10 @@
 
 Assistant runs from a checkout or from a downloaded copy that each update
 replaces, so in both modes the lessons tool saves Observer, Strategist, and
-Assistant repo lessons to ~/.assistant/lessons/<target>.md, and each reader
-adds them after the lessons that ship with Assistant.
+Assistant repo lessons to ~/.assistant/saved-lessons/<target>.md, and each
+reader adds them after the lessons that ship with Assistant. No installer,
+current or older, clears that folder, so your lessons survive updates and
+rollbacks.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ LESSON = re.compile(r"^<!--\s*lesson:", re.MULTILINE)
 
 
 def path(target: str) -> Path:
-    return Path(os.environ["HOME"]) / ".assistant" / "lessons" / f"{target}.md"
+    return Path(os.environ["HOME"]) / ".assistant" / "saved-lessons" / f"{target}.md"
 
 
 def blocks(target: str) -> str:

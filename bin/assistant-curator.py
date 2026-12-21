@@ -83,7 +83,7 @@ def _project_preamble(name: str) -> str:
 #
 #   User-state stores (in USER_STATE_TARGETS) — assistant (above), strategist,
 #   and assistant-repo. Each has a file that ships with Assistant ("path") and your
-#   file at ~/.assistant/lessons/<target>.md. In a checkout and in a downloaded
+#   file at ~/.assistant/saved-lessons/<target>.md. In a checkout and in a downloaded
 #   copy alike, write and trim change only your file, rm never removes a
 #   shipped lesson, and each reader adds your lessons after the shipped ones
 #   (assistant-repo: the Slack session reads your file when it boots).
@@ -146,8 +146,9 @@ TARGETS = {
     },
 }
 DEFAULT_TARGET = "claude"
-# Stores whose lessons you add live in ~/.assistant/lessons, outside Assistant's
-# code, so updates never touch them; their readers add them to the shipped ones.
+# Stores whose lessons you add live in ~/.assistant/saved-lessons, outside
+# Assistant's code, so updates and rollbacks never touch them; their readers add
+# them to the shipped ones.
 USER_STATE_TARGETS = ("assistant", "strategist", "assistant-repo")
 
 
@@ -282,20 +283,24 @@ def find_misrouted(targets: dict | None = None) -> list[dict]:
     A lesson is misrouted when it lives in a session store (claude/assistant)
     but carries a project-specific scope that now has a dedicated project store.
     Each result names where it is and where it should go, so the audit can be
-    acted on mechanically (write to `suggested_target`, rm from `current_target`)."""
+    acted on mechanically (write to `suggested_target`, rm from `current_target`).
+    `shipped_in` names the file that ships with Assistant when the lesson is in
+    one, which `rm` can't change; it's None for a lesson `rm` can remove."""
     targets = targets or TARGETS
     out: list[dict] = []
     for name in SESSION_TARGETS & set(targets):
-        for L in (L for path in _stores(name, targets) for L in iter_lessons(read_store(path))):
-            home = SCOPE_HOME.get(L["scope"])
-            if home and home != name and home in targets:
-                out.append({
-                    "slug": L["slug"],
-                    "scope": L["scope"],
-                    "current_target": name,
-                    "suggested_target": home,
-                    "trigger": L["trigger"],
-                })
+        for path in _stores(name, targets):
+            for L in iter_lessons(read_store(path)):
+                home = SCOPE_HOME.get(L["scope"])
+                if home and home != name and home in targets:
+                    out.append({
+                        "slug": L["slug"],
+                        "scope": L["scope"],
+                        "current_target": name,
+                        "suggested_target": home,
+                        "trigger": L["trigger"],
+                        "shipped_in": _shown(path) if _ships_with_assistant(name, path) else None,
+                    })
     return out
 
 
@@ -312,7 +317,11 @@ def cmd_audit(args) -> int:
         trigger_arg = "--trigger ... " if m["trigger"] else ""
         print(f"      → assistant-curator.py write --target {m['suggested_target']} "
               f"--scope {m['scope']} --slug {m['slug']} {trigger_arg}--rule ...")
-        print(f"      → assistant-curator.py rm {m['slug']} --target {m['current_target']}")
+        if m["shipped_in"]:
+            print(f"      → it ships with Assistant, so remove it through a pull request "
+                  f"to {m['shipped_in']}")
+        else:
+            print(f"      → assistant-curator.py rm {m['slug']} --target {m['current_target']}")
     return 0
 
 
@@ -325,6 +334,20 @@ def _stores(name: str, targets: dict | None = None) -> list[Path]:
     """Every file that holds `name` lessons."""
     path = (targets or TARGETS)[name]["path"]
     return [path, local_lessons.path(name)] if name in USER_STATE_TARGETS else [path]
+
+
+def _ships_with_assistant(name: str, path: Path) -> bool:
+    """Whether `path` is the file that ships with Assistant for a user-state
+    target, which the lessons tool reads but never changes."""
+    return name in USER_STATE_TARGETS and path != local_lessons.path(name)
+
+
+def _shown(path: Path) -> Path:
+    """`path` relative to the Assistant repo when it's inside it, else as is."""
+    try:
+        return path.relative_to(ASSISTANT_REPO)
+    except ValueError:
+        return path
 
 
 def cmd_write(args) -> int:
@@ -498,7 +521,7 @@ def cmd_rm(args) -> int:
         match = next((L for L in iter_lessons(text) if L["slug"] == args.slug), None)
         if match is None:
             continue
-        if name in USER_STATE_TARGETS and path != local_lessons.path(name):
+        if _ships_with_assistant(name, path):
             shipped = shipped or path
             continue
         new_text = text[:match["body_offset"]] + text[match["body_end"]:]
@@ -507,12 +530,8 @@ def cmd_rm(args) -> int:
         print(f"removed lesson: {args.slug} (from {name})")
         return 0
     if shipped is not None:
-        try:
-            shipped = shipped.relative_to(ASSISTANT_REPO)
-        except ValueError:
-            pass
         print(f"ERROR: lesson {args.slug!r} ships with Assistant, so the lessons tool can't "
-              f"remove it. Change it through a pull request to {shipped}.", file=sys.stderr)
+              f"remove it. Change it through a pull request to {_shown(shipped)}.", file=sys.stderr)
         return 2
     print(f"ERROR: no lesson with slug {args.slug!r}", file=sys.stderr)
     return 2
@@ -535,7 +554,7 @@ def main() -> int:
         "which lesson store: 'claude' (~/.claude/CLAUDE.md, every session); "
         "'assistant' (Observer prompt, orchestrator only), 'strategist' "
         "(Strategist prompt), or 'assistant-repo' (the Slack session in this "
-        "repo), which save to ~/.assistant/lessons/<target>.md; or a project "
+        "repo), which save to ~/.assistant/saved-lessons/<target>.md; or a project "
         "store that lives in-repo and is staged in git: 'ffp' (firefly-platform), "
         "'archffp' (architect-ffp)")
 

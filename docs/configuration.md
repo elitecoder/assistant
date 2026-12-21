@@ -114,11 +114,12 @@ again, or run `bin/app_update.py --force`, which ends the hold and goes to main
 To update from a fork, add `"repo": "owner/name"`.
 
 In both update modes, lessons you add for the Observer, the Strategist, and the
-Assistant repo are saved to `~/.assistant/lessons/assistant.md`,
-`strategist.md`, and `assistant-repo.md`, outside Assistant's code, so updates
-keep them. Each prompt reads them after its own lessons, and the Slack session
-reads `assistant-repo.md` when it starts. `list` shows both, and `rm` removes
-only yours; a lesson that ships with Assistant changes through a pull request.
+Assistant repo are saved to `~/.assistant/saved-lessons/assistant.md`,
+`strategist.md`, and `assistant-repo.md`, outside Assistant's code. No
+installer clears that folder, so your lessons survive updates and rollbacks.
+Each prompt reads them after its own lessons, and the Slack session reads
+`assistant-repo.md` when it starts. `list` shows both, and `rm` removes only
+yours; a lesson that ships with Assistant changes through a pull request.
 Lessons in `~/.claude/CLAUDE.md` work as before.
 
 While it's on, which is every install that doesn't turn it off:

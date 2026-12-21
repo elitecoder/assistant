@@ -1,12 +1,12 @@
 ---
 name: lesson
 description: >-
-  Capture a rule so future sessions or the Assistant's Observer obey it. Use whenever the user corrects you ("no", "don't", "stop", "wrong", "that's not", "I told you", "you keep", "again", "actually"), names a rule out loud ("always X", "never Y", "from now on Z", "remember this", "this needs to be a lesson", "make this an enforced lesson"), or you discover a non-obvious constraint. Also use when the user explicitly types /lesson. The skill writes a block via the assistant-curator CLI to one of two stores: ~/.claude/CLAUDE.md (every session) or the Assistant's Observer prompt (orchestration / verdict rules like "never send /cleanup to a session awaiting my review").
+  Capture a rule so future sessions or the Assistant's Observer obey it. Use whenever the user corrects you ("no", "don't", "stop", "wrong", "that's not", "I told you", "you keep", "again", "actually"), names a rule out loud ("always X", "never Y", "from now on Z", "remember this", "this needs to be a lesson", "make this an enforced lesson"), or you discover a non-obvious constraint. Also use when the user explicitly types /lesson. The skill writes a block via the assistant-curator CLI to one of two stores: ~/.claude/CLAUDE.md (every session) or your Observer lessons file, ~/.assistant/saved-lessons/assistant.md, which the Assistant's Observer reads after its prompt's lessons (orchestration / verdict rules like "never send /cleanup to a session awaiting my review").
 ---
 
 # /lesson — capture a rule into the right store
 
-The mechanism by which the system learns from corrections. A lesson is a `## Lessons` block written into ONE of two stores: `~/.claude/CLAUDE.md` (auto-loaded into every Claude Code session) or `~/.assistant/lessons/assistant.md` (read only by the Assistant's Observer each pulse, after the lessons in its prompt). Pick the store by what the rule governs — see "Two targets" below.
+The mechanism by which the system learns from corrections. A lesson is a `## Lessons` block written into ONE of two stores: `~/.claude/CLAUDE.md` (auto-loaded into every Claude Code session) or `~/.assistant/saved-lessons/assistant.md` (read only by the Assistant's Observer each pulse, after the lessons in its prompt). Pick the store by what the rule governs — see "Two targets" below.
 
 ## When this skill MUST fire (auto-trigger, not just on `/lesson`)
 
@@ -23,11 +23,11 @@ Do NOT silently absorb the correction and move on. The user has named a rule; fu
 A lesson goes into ONE of two stores, chosen with `--target`:
 
 - **`claude`** (default) → `## Lessons` in `~/.claude/CLAUDE.md`. Auto-loaded into **every** Claude Code session. Use ONLY for rules that genuinely apply to any session, any repo, any context.
-- **`assistant`** → `## Lessons` in `~/.assistant/lessons/assistant.md`. Read **only by the Assistant's Observer** each pulse, after the lessons that ship in `prompts/observer-batch-prompt.md`. Use for rules about how the Assistant orchestrates workspaces — verdict policy, when to merge/cleanup/nudge. These are binding overrides on the Observer's ruleset and must NOT pollute CLAUDE.md. The file lives outside Assistant's code, so it works the same from a checkout or a downloaded copy, and updates keep it.
+- **`assistant`** → `## Lessons` in `~/.assistant/saved-lessons/assistant.md`. Read **only by the Assistant's Observer** each pulse, after the lessons that ship in `prompts/observer-batch-prompt.md`. Use for rules about how the Assistant orchestrates workspaces — verdict policy, when to merge/cleanup/nudge. These are binding overrides on the Observer's ruleset and must NOT pollute CLAUDE.md. The file lives outside Assistant's code, so it works the same from a checkout or a downloaded copy, and updates and rollbacks keep it.
 
 **Litmus test:** would a random coding session in an unrelated repo need this rule? Yes → `claude`. No, it's about how the Assistant judges/acts on workspaces → `assistant`.
 
-Example of an `assistant` rule: *"Never send /cleanup to a session awaiting my review."* That's the Observer's verdict call — it belongs in the Observer prompt, not CLAUDE.md.
+Example of an `assistant` rule: *"Never send /cleanup to a session awaiting my review."* That's the Observer's verdict call — it belongs in the Observer's lessons file, not CLAUDE.md.
 
 ## What a lesson looks like
 
@@ -51,7 +51,7 @@ There is **no "why" field** and **no heading**. A rule is a rule — it should b
   --rule  "<when it applies, then what to do or not do — be specific and actionable>" \
   --scope "global|classification|dashboard|ffp|scout|memory|security"
 
-# Assistant orchestration rule → Observer prompt
+# Assistant orchestration rule → ~/.assistant/saved-lessons/assistant.md (Observer)
 ~/.claude/bin/assistant-curator.py write --target assistant \
   --rule  "<the workspace situation the Observer judges, then what verdict to emit / not emit>" \
   --scope "verdict|merge|cleanup|stranded|general"
@@ -100,7 +100,7 @@ The curator picks a slug from the rule's first words, prepends the scope if non-
 ~/.claude/bin/assistant-curator.py list                      # all lessons, both stores
 ~/.claude/bin/assistant-curator.py list --target assistant   # just the Observer's rules
 ~/.claude/bin/assistant-curator.py list --scope ffp          # filter by scope
-~/.claude/bin/assistant-curator.py rm <slug>                 # remove (searches both stores)
+~/.claude/bin/assistant-curator.py rm <slug>                 # remove one of your lessons (searches every store; a lesson that ships with Assistant is read-only, change it through a pull request)
 ~/.claude/bin/assistant-curator.py trim --target assistant   # open a store in $EDITOR for triage
 ```
 

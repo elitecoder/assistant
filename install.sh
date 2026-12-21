@@ -508,50 +508,15 @@ done
 #
 # Decommission legacy lesson stores if present:
 #   ~/.claude/lessons/        — pre-2026-05-23 location (symlinked into repo)
-#   ~/.assistant/lessons/     — 2026-05-23 location (JSON sidecar): only its
-#                               active/, stale/, archive/, and index.md. The
-#                               folder itself now holds your Observer,
-#                               Strategist, and Assistant repo lessons
-#                               (src/assistant/local_lessons.py), so it stays.
-legacy_lessons="$HOME_DIR/.claude/lessons"
-if [[ -e "$legacy_lessons" ]]; then
-    note "REMOVE legacy $legacy_lessons (lessons now live in ~/.claude/CLAUDE.md)"
-    if [[ $APPLY -eq 1 ]]; then
-        rm -rf "$legacy_lessons"
-    fi
-fi
-for legacy_entry in active stale archive index.md; do
-    legacy_lessons="$HOME_DIR/.assistant/lessons/$legacy_entry"
+#   ~/.assistant/lessons/     — 2026-05-23 location (JSON sidecar)
+for legacy_lessons in "$HOME_DIR/.claude/lessons" "$HOME_DIR/.assistant/lessons"; do
     if [[ -e "$legacy_lessons" ]]; then
-        note "REMOVE legacy $legacy_lessons (old JSON lesson store; your lessons in ~/.assistant/lessons/*.md stay)"
+        note "REMOVE legacy $legacy_lessons (lessons now live in ~/.claude/CLAUDE.md)"
         if [[ $APPLY -eq 1 ]]; then
             rm -rf "$legacy_lessons"
         fi
     fi
 done
-
-# Versions before ~/.assistant/lessons/ held your lessons saved them to
-# ~/.assistant/saved-lessons/. Move each file across; when both exist, keep both
-# and say so rather than merge them.
-saved_lessons="$HOME_DIR/.assistant/saved-lessons"
-if [[ -d "$saved_lessons" ]]; then
-    for saved in "$saved_lessons"/*.md; do
-        [[ -e "$saved" ]] || continue
-        moved="$HOME_DIR/.assistant/lessons/$(basename "$saved")"
-        if [[ -e "$moved" ]]; then
-            note "KEEP $saved: $moved already exists, so copy any lesson you still want into it, then delete $saved"
-        else
-            note "MOVE $saved to $moved"
-            if [[ $APPLY -eq 1 ]]; then
-                mkdir -p "$HOME_DIR/.assistant/lessons"
-                mv "$saved" "$moved"
-            fi
-        fi
-    done
-    if [[ $APPLY -eq 1 ]]; then
-        rmdir "$saved_lessons" 2>/dev/null || true
-    fi
-fi
 
 ensure_symlink \
     "$HOME_DIR/.claude/assistant-operating-guide.md" \
