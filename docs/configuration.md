@@ -19,6 +19,7 @@ work. Every setting below is a deliberate edit you make yourself.
 | Log size limit | Trim a log past 20 MB to its last 5 MB, after a 24-hour notice | `"logs": {"cap_mb": 20, "keep_mb": 5}` in `~/.assistant/config.json`, alongside your existing keys | Every five minutes the Assistant trims the logs in `~/.assistant/logs`, the `.log` files in `~/.assistant`, `~/.assistant/comms/comms-listen.log`, `~/.claude/logs/workspace-watcher.log`, and `~/.claude/cache/todo-server.log` and `.err`. Both values are in megabytes. A log past `cap_mb` keeps its last `keep_mb` from a line boundary and the older lines are deleted; there is no backup copy. Services keep writing without a restart; a line written during a trim can be lost. **Notice period:** with no `logs` entry, the first time a log is over the limit nothing is trimmed and the dashboard shows a card saying what will be cut and when; trimming starts 24 hours later, with no further notice. A `logs` entry skips the wait. `"cap_mb": 0` turns trimming off. **Add the entry to the file, don't replace it**; for example `{"mode": "pro", "logs": {"cap_mb": 0}}`, then check it with `python3 -m json.tool ~/.assistant/config.json`. If the file exists but can't be read, or a `logs` value isn't a number of 0 or more (a number in quotes counts), trimming stays off and the log says why, once a day. Only a missing file or a missing `logs` key uses the defaults. While a setting can't be read, an amber notice at the top of the dashboard (and a card under **Awaiting input**) says what is wrong and that trimming is off; it goes away once the setting is fixed. If the Assistant can't save its start time in `~/.assistant/log-cap-state.json`, the same bar says trimming is waiting and to check that the folder can be written to. The notice is given once, before trimming first starts; a log that later grows back over the limit is trimmed without a second notice. `keep_mb` is never larger than `cap_mb`. It never touches `.json`, `.jsonl`, or lock files. |
 | Update by download | On: the pulse downloads main from GitHub to `~/.assistant/app/` and never runs git | `~/.assistant/config.json` → `{"self_update": {"download": false}}` turns it off | Only the JSON value `false` turns it off; a missing or unreadable file leaves it on. Off, the pulse updates with git in your checkout. See [Update by download, without git](#update-by-download-without-git). |
 | Local record | On, keeps 90 days, up to 200 MB | `~/.assistant/config.json` → `{"telemetry": {"enabled": true, "keep_days": 90, "max_mb": 200}}` | Assistant keeps a record of what it did, on your Mac only. `enabled` must be `true` to record; anything else turns it off and creates nothing, and so does a `config.json` that can't be read, until you fix it (the pulse log says so). `keep_days` is 1 to 3650 and `max_mb` is 1 to 100000. A setting that can't be read never deletes anything, and the pulse log says so. See [Telemetry](telemetry.md). |
+| Session backend | `cmux` | `~/.assistant/config.json` → `{"sessions": {"backend": "rex"}}` (or `"cmux"`), or `ASSISTANT_SESSION_BACKEND=rex\|cmux` | Which terminal multiplexer Assistant uses for agent workspaces (works in both Default and Pro mode). Unset or invalid values stay on `cmux`. See [Sessions in Rex](#sessions-in-rex). |
 
 ## Observer
 
@@ -235,6 +236,35 @@ the flag off, it exits before loading anything else, so each prompt costs about
 what starting `python3` costs: measured within 0.02 s of it, with a median of
 0.15 to 0.3 s on a heavily loaded Mac. With the flag on, it also loads a helper
 and reads the end of the transcript, which added about 0.5 to 1 s on that Mac.
+
+## Sessions in Rex
+
+Assistant keeps agent sessions in cmux by default. To keep them in
+[Rex](https://www.superlogical.com/rex) instead (in either Default or Pro mode),
+add `sessions` to `~/.assistant/config.json` alongside your existing keys:
+
+```json
+{"sessions": {"backend": "rex"}}
+```
+
+`"cmux"` restores the default. You can also override the choice per process with
+`ASSISTANT_SESSION_BACKEND=rex` (or `cmux`). A background job reads the setting
+when it starts, so restart running jobs after changing it (`./install.sh --apply`
+does).
+
+With Rex chosen (`bin/rex_backend.py`):
+
+- Each Rex session is a workspace (`workspace:N`, UUID from `session:<uuid>`),
+  each Rex window/tab is a pane (`pane:N`), and each Rex terminal block is a
+  surface (`surface:N`).
+- Agent sessions (Claude Code, GitHub Copilot, Factory Droid) are read natively
+  from Rex's `block call program_resume_records` and `program_status`, powering
+  `world-scanner`, `busy_ws`, `build-ws-context`, and `cmux-watcher` events.
+- `bin/assistant-doctor.py` checks Rex (`ping`) in cmux's place. If `rex` isn't
+  on the `PATH` your background jobs get, set `ASSISTANT_REX_BIN` (or `REX_BIN`)
+  to its full path.
+- cmux-only helpers (`cmux-ws-numberer`, `cmux-restore-sessions`, and skills
+  that call `cmux` directly) still apply only to cmux.
 
 ## Strategist
 

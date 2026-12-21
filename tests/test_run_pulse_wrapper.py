@@ -44,7 +44,7 @@ def _layout(tmp: Path, pulse_body: str, model_tiers: str = "TIERS = {}\n") -> Pa
     (tmp / "src/assistant/redact.py").write_text("")
     (tmp / "src/assistant/mode.py").write_text("")
     (tmp / "src/assistant/session_effects.py").write_text("")
-    for name in ("effects", "pointers", "session_gate"):
+    for name in ("effects", "pointers", "session_backend", "session_gate"):
         (tmp / f"src/assistant/{name}.py").write_text("")
     return tmp / "bin/run-pulse.py"
 
@@ -251,10 +251,11 @@ def test_a_mode_that_cant_be_asked_is_the_default_mode_for_the_start_up_check(tm
     assert ran.stdout.strip() == "RAN"
 
 
+@pytest.mark.parametrize("name", ["session_gate", "session_backend"])
 @pytest.mark.parametrize("mode_body", ["def is_pro():\n    return True\n", "def is_pro():\n    return False\n"])
-def test_a_broken_gate_stops_the_pulse_in_either_mode(tmp_path, monkeypatch, mode_body):
-    ran = _run_in_layout(tmp_path, monkeypatch, "session_gate", mode_body)
-    assert ran.stdout == "" and "session_gate.py: SyntaxError" in ran.stderr
+def test_a_broken_gate_stops_the_pulse_in_either_mode(tmp_path, monkeypatch, mode_body, name):
+    ran = _run_in_layout(tmp_path, monkeypatch, name, mode_body)
+    assert ran.stdout == "" and f"{name}.py: SyntaxError" in ran.stderr
 
 
 def test_the_start_up_check_asks_the_real_mode_and_takes_any_failure_for_the_default_mode(tmp_path, monkeypatch):

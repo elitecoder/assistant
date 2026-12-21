@@ -127,6 +127,21 @@ def observer_enabled() -> bool:
     return isinstance(observer, dict) and observer.get("enabled") is True
 
 
+SESSION_BACKENDS = ("cmux", "rex")
+
+
+def session_backend() -> str | None:
+    """Where Assistant keeps agent sessions when config.json sets
+    {"sessions": {"backend": "rex"}} (else "cmux"). None when the key is
+    missing, holds anything else, or the file is unreadable."""
+    try:
+        sessions = _read_config().get("sessions")
+    except (OSError, ValueError):
+        return None
+    chosen = sessions.get("backend") if isinstance(sessions, dict) else None
+    return chosen if chosen in SESSION_BACKENDS else None
+
+
 
 def download_updates() -> dict | None:
     """The self_update block ({} when there's none) while Assistant updates by
