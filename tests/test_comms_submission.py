@@ -238,6 +238,39 @@ def test_boot_instruction_is_unique_per_nonce():
     assert a != cs.boot_instruction(Path("/p.md"), "n2")
 
 
+def test_boot_instruction_names_your_assistant_repo_lessons_only_when_you_have_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    plain = "Read /p.md in full and execute every instruction in it. [boot n1]"
+    assert cs.boot_instruction(Path("/p.md"), "n1") == plain
+    lessons = tmp_path / ".assistant/saved-lessons"
+    lessons.mkdir(parents=True)
+    (lessons / "assistant.md").write_text("## Lessons\n\n<!-- lesson: other, scope: general, added: 2026-01-01 -->\nO.\n")
+    (lessons / "assistant-repo.md").write_text("# Your assistant-repo lessons\n\n## Lessons\n\nBlurb.\n")
+    assert cs.boot_instruction(Path("/p.md"), "n1") == plain
+    (lessons / "assistant-repo.md").write_text(
+        "# Your assistant-repo lessons\n\n## Lessons\n\n<!-- lesson: mine, scope: comms, added: 2026-01-01 -->\nM.\n")
+    assert cs.boot_instruction(Path("/p.md"), "n1") == (
+        f"Read /p.md in full and execute every instruction in it. Then read {lessons / 'assistant-repo.md'} "
+        "and obey every rule in it. [boot n1]")
+
+
+def test_boot_instruction_boots_with_the_plain_text_when_your_lessons_file_is_a_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".assistant/saved-lessons/assistant-repo.md").mkdir(parents=True)
+    assert cs.boot_instruction(Path("/p.md"), "n1") == (
+        "Read /p.md in full and execute every instruction in it. [boot n1]")
+
+
+def test_boot_instruction_boots_with_the_plain_text_when_your_lessons_file_isnt_utf8(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lessons = tmp_path / ".assistant/saved-lessons"
+    lessons.mkdir(parents=True)
+    (lessons / "assistant-repo.md").write_bytes(
+        b"## Lessons\n\n<!-- lesson: mine, scope: comms, added: 2026-01-01 -->\nM \xff\xfe.\n")
+    assert cs.boot_instruction(Path("/p.md"), "n1") == (
+        "Read /p.md in full and execute every instruction in it. [boot n1]")
+
+
 # ─── submit_until_confirmed ─────────────────────────────────────────────────
 
 

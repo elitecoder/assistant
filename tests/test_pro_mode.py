@@ -897,18 +897,31 @@ def test_the_installer_restarts_running_services_when_the_folder_behind_current_
     assert f"kickstart -k gui/{os.getuid()}/{server}" in log.read_text()
 
 
+def text_or_none(path: Path) -> str | None:
+    """`path`'s text, or None when the file isn't there, so a missing file fails an assertion, not a read."""
+    return path.read_text() if path.exists() else None
+
+
 def test_the_installer_keeps_lessons_saved_from_a_downloaded_copy(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".assistant").mkdir(parents=True)
     env = installer_env(home)
     monkeypatch.setenv("HOME", str(home))
-    saved = [local_lessons.path(target) for target in ("assistant", "strategist")]
+    kept = "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
+    saved = [local_lessons.path(target) for target in ("assistant", "strategist", "assistant-repo")]
     for path in saved:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n")
-    run_installer(env)
-    for path in saved:
-        assert path.read_text() == "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
+        path.write_text(kept)
+    # The old lesson stores the installer clears sit next to the saved lessons, so clearing them proves it ran.
+    legacy = [home / ".assistant/lessons", home / ".claude/lessons"]
+    for old in legacy:
+        (old / "active").mkdir(parents=True)
+        (old / "active/x.json").write_text("{}")
+    (legacy[0] / "index.md").write_text("# old index\n")
+    proc = run_installer(env)
+    assert {path: text_or_none(path) for path in saved} == {path: kept for path in saved}
+    assert [old.exists() for old in legacy] == [False, False]
+    assert f"REMOVE legacy {legacy[0]} (lessons now live in ~/.claude/CLAUDE.md)" in proc.stdout
 
 
 def test_the_installer_waits_for_a_service_to_stop_before_starting_it_again(tmp_path):

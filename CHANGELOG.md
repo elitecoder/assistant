@@ -10,6 +10,17 @@ The version is carried in `pyproject.toml` and `src/assistant/__init__.py`
 ## [Unreleased]
 
 ### Changed
+- Keep the lessons you add for the Observer, the Strategist, and the Assistant
+  repo in `~/.assistant/saved-lessons/`, outside Assistant's code, from a
+  checkout or a downloaded copy alike. No installer clears that folder, so your
+  lessons survive updates and rollbacks. The lessons tool no longer refuses
+  them in a downloaded copy. The Observer and Strategist prompts read them
+  after their own lessons, and the Slack session reads `assistant-repo.md` when
+  it starts. `rm` removes only your lessons in both modes; a lesson that ships
+  with Assistant changes through a pull request, and `audit` says so for a
+  misfiled shipped lesson. Assistant repo lessons are no longer written to
+  `.claude/rules/assistant-lessons.md` or staged in git, so coding sessions you
+  open in a checkout don't load new ones.
 - Offer a quiet Slack save to clear only with proof. The Work queue's rules
   judged saves by who spoke last and how long a thread was quiet, and offered
   open promises and unanswered asks for clearing: a review of 255 offered saves

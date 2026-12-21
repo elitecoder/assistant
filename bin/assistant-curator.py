@@ -81,12 +81,19 @@ def _project_preamble(name: str) -> str:
 #                 takes effect with no extra wiring — and does NOT pollute
 #                 CLAUDE.md, which every unrelated coding session loads.
 #
+#   User-state stores (in USER_STATE_TARGETS) — assistant (above), strategist,
+#   and assistant-repo. Each has a file that ships with Assistant ("path") and your
+#   file at ~/.assistant/saved-lessons/<target>.md. In a checkout and in a downloaded
+#   copy alike, write and trim change only your file, rm never removes a
+#   shipped lesson, and each reader adds your lessons after the shipped ones
+#   (assistant-repo: the Slack session reads your file when it boots).
+#
 #   Project stores (have a "repo" key) — a path-scoped `.claude/rules/*.md` file
 #   that lives INSIDE the project repo, so the rule applies to all users, all
-#   machines, and travels with the code. After a write the lesson is auto-
-#   committed to that repo (best-effort, non-blocking). Project-scoped lessons
-#   (archffp/firefly-platform/assistant-repo specifics) belong here, NOT in
-#   CLAUDE.md where they'd load for every unrelated session.
+#   machines, and travels with the code. After a write the rules file is staged
+#   in that repo (best-effort, non-blocking, no commit). Project-scoped lessons
+#   (archffp/firefly-platform specifics) belong here, NOT in CLAUDE.md where
+#   they'd load for every unrelated session.
 ASSISTANT_REPO = Path(__file__).resolve().parent.parent
 FFP_REPO = HOME / "dev/firefly-platform"
 ARCHFFP_REPO = HOME / "dev/architect-ffp"
@@ -136,16 +143,13 @@ TARGETS = {
         "path": ASSISTANT_REPO / ".claude/rules/assistant-lessons.md",
         "scopes": {"daemon", "pulse", "memory", "comms", "general"},
         "default_scope": "general",
-        "repo": ASSISTANT_REPO,
-        "blurb": _project_blurb("Assistant"),
-        "preamble": _project_preamble("Assistant"),
     },
 }
 DEFAULT_TARGET = "claude"
-# Stores a downloaded copy saves to ~/.assistant/saved-lessons, which updates never
-# touch; the prompt that reads each one adds those lessons to its own.
-SAVED_TARGETS = ("assistant", "strategist")
-APP_ROOT = HOME / ".assistant" / "app"
+# Stores whose lessons you add live in ~/.assistant/saved-lessons, outside
+# Assistant's code, so updates and rollbacks never touch them; their readers add
+# them to the shipped ones.
+USER_STATE_TARGETS = ("assistant", "strategist", "assistant-repo")
 
 
 def today():
@@ -279,20 +283,24 @@ def find_misrouted(targets: dict | None = None) -> list[dict]:
     A lesson is misrouted when it lives in a session store (claude/assistant)
     but carries a project-specific scope that now has a dedicated project store.
     Each result names where it is and where it should go, so the audit can be
-    acted on mechanically (write to `suggested_target`, rm from `current_target`)."""
+    acted on mechanically (write to `suggested_target`, rm from `current_target`).
+    `shipped_in` names the file that ships with Assistant when the lesson is in
+    one, which `rm` can't change; it's None for a lesson `rm` can remove."""
     targets = targets or TARGETS
     out: list[dict] = []
     for name in SESSION_TARGETS & set(targets):
-        for L in (L for path in _stores(name, targets) for L in iter_lessons(read_store(path))):
-            home = SCOPE_HOME.get(L["scope"])
-            if home and home != name and home in targets:
-                out.append({
-                    "slug": L["slug"],
-                    "scope": L["scope"],
-                    "current_target": name,
-                    "suggested_target": home,
-                    "trigger": L["trigger"],
-                })
+        for path in _stores(name, targets):
+            for L in iter_lessons(read_store(path)):
+                home = SCOPE_HOME.get(L["scope"])
+                if home and home != name and home in targets:
+                    out.append({
+                        "slug": L["slug"],
+                        "scope": L["scope"],
+                        "current_target": name,
+                        "suggested_target": home,
+                        "trigger": L["trigger"],
+                        "shipped_in": _shown(path) if _ships_with_assistant(name, path) else None,
+                    })
     return out
 
 
@@ -309,41 +317,42 @@ def cmd_audit(args) -> int:
         trigger_arg = "--trigger ... " if m["trigger"] else ""
         print(f"      → assistant-curator.py write --target {m['suggested_target']} "
               f"--scope {m['scope']} --slug {m['slug']} {trigger_arg}--rule ...")
-        print(f"      → assistant-curator.py rm {m['slug']} --target {m['current_target']}")
+        if m["shipped_in"]:
+            print(f"      → it ships with Assistant, so remove it through a pull request "
+                  f"to {m['shipped_in']}")
+        else:
+            print(f"      → assistant-curator.py rm {m['slug']} --target {m['current_target']}")
     return 0
 
 
 def _store(name: str) -> Path:
     """The file `write` and `trim` change for the `name` lessons."""
-    path = TARGETS[name]["path"]
-    if name in SAVED_TARGETS and _downloaded_copy_refusal(name, path):
-        return local_lessons.path(name)
-    return path
+    return local_lessons.path(name) if name in USER_STATE_TARGETS else TARGETS[name]["path"]
 
 
 def _stores(name: str, targets: dict | None = None) -> list[Path]:
     """Every file that holds `name` lessons."""
     path = (targets or TARGETS)[name]["path"]
-    return [path, local_lessons.path(name)] if name in SAVED_TARGETS else [path]
+    return [path, local_lessons.path(name)] if name in USER_STATE_TARGETS else [path]
 
 
-def _downloaded_copy_refusal(name: str, path: Path) -> str | None:
-    """Why the `name` lessons in `path` can't change, when `path` is inside a
-    copy that download updates replace; None otherwise."""
-    if APP_ROOT.resolve() not in path.resolve().parents:
-        return None
-    return (f"ERROR: Assistant runs from a downloaded copy ({path.parent}), which the next update "
-            f"replaces, so a change to the {name!r} lessons there would be lost. Make it from your "
-            f"checkout instead: <checkout>/bin/assistant-curator.py with the same arguments.")
+def _ships_with_assistant(name: str, path: Path) -> bool:
+    """Whether `path` is the file that ships with Assistant for a user-state
+    target, which the lessons tool reads but never changes."""
+    return name in USER_STATE_TARGETS and path != local_lessons.path(name)
+
+
+def _shown(path: Path) -> Path:
+    """`path` relative to the Assistant repo when it's inside it, else as is."""
+    try:
+        return path.relative_to(ASSISTANT_REPO)
+    except ValueError:
+        return path
 
 
 def cmd_write(args) -> int:
     tgt = TARGETS[args.target]
     path = _store(args.target)
-    refusal = _downloaded_copy_refusal(args.target, path)
-    if refusal:
-        print(refusal, file=sys.stderr)
-        return 2
     trigger = (args.trigger or "").strip()
     rule = args.rule.strip()
     if not rule:
@@ -370,10 +379,9 @@ def cmd_write(args) -> int:
     if path == tgt["path"]:
         text = ensure_section(text, tgt.get("blurb"), tgt.get("preamble"))
     else:
-        text = ensure_section(text, preamble=f"# Saved {args.target} lessons\n\n"
-                              f"Saved from a downloaded copy of Assistant, which updates replace. "
-                              f"The prompt in {tgt['path'].name} reads these "
-                              f"after its own lessons.\n\n")
+        text = ensure_section(text, preamble=f"# Your {args.target} lessons\n\n"
+                              f"Kept outside Assistant's code, so updates keep them. "
+                              f"Read after the lessons that ship in {tgt['path'].name}.\n\n")
 
     # Reject a slug already in any of this target's stores.
     for L in (L for p in _stores(args.target) for L in iter_lessons(read_store(p))):
@@ -504,22 +512,27 @@ def cmd_list(args) -> int:
 
 
 def cmd_rm(args) -> int:
-    # Search both stores; remove from whichever holds the slug.
+    # Search every store; remove from whichever holds the slug. A lesson that
+    # ships with Assistant isn't removed here: it changes through a pull request.
     names = [args.target] if args.target else list(TARGETS)
+    shipped = None
     for name, path in ((name, path) for name in names for path in _stores(name)):
         text = read_store(path)
         match = next((L for L in iter_lessons(text) if L["slug"] == args.slug), None)
         if match is None:
             continue
-        refusal = _downloaded_copy_refusal(name, path)
-        if refusal:
-            print(refusal, file=sys.stderr)
-            return 2
+        if _ships_with_assistant(name, path):
+            shipped = shipped or path
+            continue
         new_text = text[:match["body_offset"]] + text[match["body_end"]:]
         new_text = re.sub(r"\n{3,}", "\n\n", new_text)
         write_store(path, new_text)
         print(f"removed lesson: {args.slug} (from {name})")
         return 0
+    if shipped is not None:
+        print(f"ERROR: lesson {args.slug!r} ships with Assistant, so the lessons tool can't "
+              f"remove it. Change it through a pull request to {_shown(shipped)}.", file=sys.stderr)
+        return 2
     print(f"ERROR: no lesson with slug {args.slug!r}", file=sys.stderr)
     return 2
 
@@ -527,10 +540,6 @@ def cmd_rm(args) -> int:
 def cmd_trim(args) -> int:
     """Open the chosen store in $EDITOR. The user is the trim mechanism."""
     path = _store(args.target)
-    refusal = _downloaded_copy_refusal(args.target, path)
-    if refusal:
-        print(refusal, file=sys.stderr)
-        return 2
     editor = os.environ.get("EDITOR", "vi")
     print(f"opening {path} in {editor}...")
     print(f"(go to '{SECTION_HEADING}' section. Delete blocks you don't want anymore.)")
@@ -542,10 +551,12 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     target_help = (
-        "which lesson store: 'claude' (~/.claude/CLAUDE.md, every session), "
-        "'assistant' (Observer prompt, orchestrator only), or a project store "
-        "that lives in-repo and auto-commits: 'ffp' (firefly-platform), "
-        "'archffp' (architect-ffp), 'assistant-repo' (this repo)")
+        "which lesson store: 'claude' (~/.claude/CLAUDE.md, every session); "
+        "'assistant' (Observer prompt, orchestrator only), 'strategist' "
+        "(Strategist prompt), or 'assistant-repo' (the Slack session in this "
+        "repo), which save to ~/.assistant/saved-lessons/<target>.md; or a project "
+        "store that lives in-repo and is staged in git: 'ffp' (firefly-platform), "
+        "'archffp' (architect-ffp)")
 
     p_write = sub.add_parser("write", help="add a new lesson")
     p_write.add_argument("--trigger", default=None,
