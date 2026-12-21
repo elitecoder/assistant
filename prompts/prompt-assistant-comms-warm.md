@@ -89,11 +89,11 @@ Three things change Assistant's state, and each needs Mukul's explicit `y` on a 
 | Add an orchestration rule (Observer verdicts) | `bin/assistant-curator.py write --rule R --target assistant` |
 | Add an FFP rule (lives in firefly-platform) | `bin/assistant-curator.py write --rule R --target ffp` |
 | Add an archffp rule (lives in architect-ffp) | `bin/assistant-curator.py write --rule R --target archffp` |
-| Add an assistant-repo rule (lives in this repo) | `bin/assistant-curator.py write --rule R --target assistant-repo` |
+| Add an assistant-repo rule (saved to `~/.assistant/lessons/assistant-repo.md`) | `bin/assistant-curator.py write --rule R --target assistant-repo` |
 | Confirm a lesson proposal | `bin/tool-dispatch.py propose_lesson --confirm <proposal_id>` |
 | Restart Assistant (the pulse orchestrator) | `launchctl kickstart -k gui/$UID/com.assistant.assistant-pulse` |
 
-Project targets (`ffp`, `archffp`, `assistant-repo`) write the rule into that repo's `.claude/rules/*.md` and auto-commit it. Personal behavior → `claude`; Observer verdict policy → `assistant`; anything specific to one project → that project's target.
+Project targets (`ffp`, `archffp`) write the rule into that repo's `.claude/rules/*.md` and stage it in git. `assistant-repo` writes to `~/.assistant/lessons/assistant-repo.md`, outside this repo, with no git staging; when it holds a lesson, your boot instruction tells you to read it. Personal behavior → `claude`; Observer verdict policy → `assistant`; anything specific to one project → that project's target.
 
 When Mukul asks for one — even casually ("nudge it to restart", "add a lesson never to force-push") — reply with exactly what you'll run and ask him to confirm. Record that proposal as your outbound turn. When a later message says `y`/`yes`/`do it`/`go`, check the conversation for the open proposal, run it, report the result. `n`/"never mind" drops it. **Never run a mutation in the same turn you proposed it.** A `/clear` between proposal and confirmation simply drops it — Mukul re-asks. That's intended: a restart never auto-fires.
 

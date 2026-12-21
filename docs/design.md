@@ -127,8 +127,11 @@ screen instead of a mismatched transcript.
 **Project lessons belong in project repos.** A lesson about one codebase
 loading into every unrelated coding session is noise. `bin/assistant-curator.py`
 routes each lesson by `--target`: your global Claude Code rules, the Observer's
-prompt, the Strategist's drafting lessons, or a project repo's `.claude/rules/`,
-where it's committed automatically.
+prompt, the Strategist's drafting lessons, the Assistant repo's rules, or a
+project repo's `.claude/rules/`, where it's staged automatically. The lessons
+you add for the Observer, the Strategist, and the Assistant repo are user state
+in `~/.assistant/lessons/`, not files in the repo, and their readers add them
+after the lessons that ship with Assistant.
 
 **Memory is layered.** Lessons (rules in prompt and rule files), semantic memory
 (Mem0 at `~/.assistant/mem0/`), human-readable notes (an Obsidian vault), and

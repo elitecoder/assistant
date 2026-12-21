@@ -6,7 +6,7 @@ description: >-
 
 # /lesson — capture a rule into the right store
 
-The mechanism by which the system learns from corrections. A lesson is a `## Lessons` block written into ONE of two stores: `~/.claude/CLAUDE.md` (auto-loaded into every Claude Code session) or `~/dev/assistant/prompts/observer-batch-prompt.md` (read only by the Assistant's Observer each pulse). Pick the store by what the rule governs — see "Two targets" below.
+The mechanism by which the system learns from corrections. A lesson is a `## Lessons` block written into ONE of two stores: `~/.claude/CLAUDE.md` (auto-loaded into every Claude Code session) or `~/.assistant/lessons/assistant.md` (read only by the Assistant's Observer each pulse, after the lessons in its prompt). Pick the store by what the rule governs — see "Two targets" below.
 
 ## When this skill MUST fire (auto-trigger, not just on `/lesson`)
 
@@ -23,7 +23,7 @@ Do NOT silently absorb the correction and move on. The user has named a rule; fu
 A lesson goes into ONE of two stores, chosen with `--target`:
 
 - **`claude`** (default) → `## Lessons` in `~/.claude/CLAUDE.md`. Auto-loaded into **every** Claude Code session. Use ONLY for rules that genuinely apply to any session, any repo, any context.
-- **`assistant`** → `## Lessons` in `~/dev/assistant/prompts/observer-batch-prompt.md`. Read **only by the Assistant's Observer** each pulse. Use for rules about how the Assistant orchestrates workspaces — verdict policy, when to merge/cleanup/nudge. These are binding overrides on the Observer's ruleset and must NOT pollute CLAUDE.md. With download updates on, Assistant runs from `~/.assistant/app/current`, which updates replace, so the lessons tool saves this target to `~/.assistant/saved-lessons/assistant.md` instead, and the Observer reads it after the prompt's own lessons.
+- **`assistant`** → `## Lessons` in `~/.assistant/lessons/assistant.md`. Read **only by the Assistant's Observer** each pulse, after the lessons that ship in `prompts/observer-batch-prompt.md`. Use for rules about how the Assistant orchestrates workspaces — verdict policy, when to merge/cleanup/nudge. These are binding overrides on the Observer's ruleset and must NOT pollute CLAUDE.md. The file lives outside Assistant's code, so it works the same from a checkout or a downloaded copy, and updates keep it.
 
 **Litmus test:** would a random coding session in an unrelated repo need this rule? Yes → `claude`. No, it's about how the Assistant judges/acts on workspaces → `assistant`.
 
