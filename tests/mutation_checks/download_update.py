@@ -803,9 +803,33 @@ CHECKS = (
     (
         "the Slack session's boot text is unchanged without an assistant-repo lesson",
         "bin/comms_session.py",
-        "    if local_lessons.blocks(\"assistant-repo\"):\n",
-        "    if local_lessons.path(\"assistant-repo\").exists():\n",
+        "        held = local_lessons.blocks(\"assistant-repo\")\n",
+        "        held = local_lessons.path(\"assistant-repo\").exists()\n",
         "tests/test_comms_submission.py::test_boot_instruction_names_your_assistant_repo_lessons_only_when_you_have_one",
+    ),
+    (
+        "a Slack session boots when its assistant-repo lessons file is a folder",
+        "bin/comms_session.py",
+        "    except (OSError, UnicodeDecodeError):\n        held = \"\"\n",
+        "    except UnicodeDecodeError:\n        held = \"\"\n",
+        "tests/test_comms_submission.py::"
+        "test_boot_instruction_boots_with_the_plain_text_when_your_lessons_file_is_a_folder",
+    ),
+    (
+        "a Slack session boots when its assistant-repo lessons file isn't UTF-8",
+        "bin/comms_session.py",
+        "    except (OSError, UnicodeDecodeError):\n        held = \"\"\n",
+        "    except OSError:\n        held = \"\"\n",
+        "tests/test_comms_submission.py::"
+        "test_boot_instruction_boots_with_the_plain_text_when_your_lessons_file_isnt_utf8",
+    ),
+    (
+        "an unreadable assistant-repo lessons file adds no lessons sentence to the boot text",
+        "bin/comms_session.py",
+        "    except (OSError, UnicodeDecodeError):\n        held = \"\"\n",
+        "    except (OSError, UnicodeDecodeError):\n        held = \"unreadable\"\n",
+        "tests/test_comms_submission.py::"
+        "test_boot_instruction_boots_with_the_plain_text_when_your_lessons_file_is_a_folder",
     ),
     (
         "an edit already carried into a version doesn't count as main's change",
