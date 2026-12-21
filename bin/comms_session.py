@@ -572,9 +572,14 @@ def submit_until_confirmed(send_text, press_enter, read_box, confirmed, marker: 
 def boot_instruction(boot_prompt: Path, nonce: str) -> str:
     """The prompt that boots a warm session. The nonce makes each boot's text
     unique, so confirmation can't match an earlier session's boot turn. When
-    your assistant-repo lessons file holds a lesson, the session reads it too."""
+    your assistant-repo lessons file holds a lesson, the session reads it too.
+    An unreadable lessons file boots with the plain text."""
     lessons = ""
-    if local_lessons.blocks("assistant-repo"):
+    try:
+        held = local_lessons.blocks("assistant-repo")
+    except (OSError, UnicodeDecodeError):
+        held = ""
+    if held:
         lessons = f" Then read {local_lessons.path('assistant-repo')} and obey every rule in it."
     return f"Read {boot_prompt} in full and execute every instruction in it.{lessons} [boot {nonce}]"
 
