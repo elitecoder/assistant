@@ -242,7 +242,7 @@ def test_boot_instruction_names_your_assistant_repo_lessons_only_when_you_have_o
     monkeypatch.setenv("HOME", str(tmp_path))
     plain = "Read /p.md in full and execute every instruction in it. [boot n1]"
     assert cs.boot_instruction(Path("/p.md"), "n1") == plain
-    lessons = tmp_path / ".assistant/lessons"
+    lessons = tmp_path / ".assistant/saved-lessons"
     lessons.mkdir(parents=True)
     (lessons / "assistant.md").write_text("## Lessons\n\n<!-- lesson: other, scope: general, added: 2026-01-01 -->\nO.\n")
     (lessons / "assistant-repo.md").write_text("# Your assistant-repo lessons\n\n## Lessons\n\nBlurb.\n")
