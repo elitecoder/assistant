@@ -596,145 +596,169 @@ def test_the_command_fails_on_a_refused_commit(au, tmp_path, monkeypatch, capsys
     assert json.loads(capsys.readouterr().out)["skipped_reason"] == "syntax-fail"
 
 
+SHIPPED_LESSONS = (("assistant", "prompts/observer-batch-prompt.md"),
+                   ("strategist", "prompts/strategist-draft-prompt.md"),
+                   ("assistant-repo", ".claude/rules/assistant-lessons.md"))
+
+
+def copy_with_lessons(root: Path) -> None:
+    """Put the lessons that ship with Assistant under `root`, where a checkout or a copy holds them."""
+    for _, rel in SHIPPED_LESSONS:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, root / rel)
+
+
+def curator_with_stores_in(root: Path, home: Path, monkeypatch):
+    """The checkout's lessons tool, reading the shipped Assistant lessons from `root`. No audit or sync runs."""
+    curator = load("curator_mod", REPO / "bin/assistant-curator.py")
+    monkeypatch.setattr(curator, "_run_lesson_audit_async", lambda: None)
+    monkeypatch.setattr(curator, "_sync_to_memory_repo", lambda: None)
+    for name, rel in SHIPPED_LESSONS:
+        monkeypatch.setitem(curator.TARGETS[name], "path", root / rel)
+    monkeypatch.setitem(curator.TARGETS["claude"], "path", home / ".claude/CLAUDE.md")
+    return curator
+
+
 @pytest.fixture
 def curator_in_copy(au, tmp_path, monkeypatch):
     """The checkout's lessons tool, with its Assistant stores moved into a
     downloaded copy under this test's home. No audit or sync runs."""
     set_up(au, tmp_path)
     copy = (tmp_path / ".assistant/app" / OLD).resolve()
-    curator = load("curator_mod", REPO / "bin/assistant-curator.py")
-    monkeypatch.setattr(curator, "_run_lesson_audit_async", lambda: None)
-    monkeypatch.setattr(curator, "_sync_to_memory_repo", lambda: None)
-    monkeypatch.setattr(curator, "APP_ROOT", tmp_path / ".assistant/app")
-    for name, rel in (("assistant", "prompts/observer-batch-prompt.md"),
-                      ("strategist", "prompts/strategist-draft-prompt.md"),
-                      ("assistant-repo", ".claude/rules/assistant-lessons.md")):
-        monkeypatch.setitem(curator.TARGETS[name], "path", copy / rel)
-    monkeypatch.setitem(curator.TARGETS["claude"], "path", tmp_path / ".claude/CLAUDE.md")
-    return curator, copy
+    return curator_with_stores_in(copy, tmp_path, monkeypatch), copy
 
 
-def test_the_lessons_tool_refuses_to_write_assistant_repo_lessons_into_a_downloaded_copy(
-        curator_in_copy, tmp_path, monkeypatch):
-    curator, copy = curator_in_copy
-    for target in ("assistant", "strategist", "assistant-repo"):
-        assert "downloaded copy" in curator._downloaded_copy_refusal(target, curator.TARGETS[target]["path"]), target
-    assert curator._store("assistant-repo") == copy / ".claude/rules/assistant-lessons.md"
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant-repo", "--rule", "Do Y"])
-    assert curator.main() == 2
-    assert not (copy / ".claude").exists()
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "claude", "--rule", "Do Y", "--slug", "do-y"])
-    assert curator.main() == 0 and "do-y" in (tmp_path / ".claude/CLAUDE.md").read_text()
+@pytest.fixture
+def curator_in_checkout(tmp_path, monkeypatch):
+    """The lessons tool run from a checkout under this test, outside ~/.assistant/app, holding the shipped
+    lessons. No audit or sync runs."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    checkout = tmp_path / "dev/assistant"
+    copy_with_lessons(checkout)
+    curator = curator_with_stores_in(checkout, tmp_path, monkeypatch)
+    monkeypatch.setattr(curator, "ASSISTANT_REPO", checkout)
+    return curator, checkout
 
 
-def test_the_lessons_tool_refuses_to_remove_a_lesson_from_a_downloaded_copy(curator_in_copy, monkeypatch):
-    curator, copy = curator_in_copy
-    rules = copy / ".claude/rules/assistant-lessons.md"
-    rules.parent.mkdir(parents=True)
-    shutil.copy(REPO / ".claude/rules/assistant-lessons.md", rules)
-    before = rules.read_text()
-    slug = next(curator.iter_lessons(before))["slug"]
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", slug, "--target", "assistant-repo"])
-    assert curator.main() == 2 and rules.read_text() == before
+@pytest.fixture(params=["curator_in_checkout", "curator_in_copy"], ids=["checkout", "copy"])
+def curator_anywhere(request):
+    """The lessons tool in a checkout, then in a downloaded copy: it behaves the same in both."""
+    curator, root = request.getfixturevalue(request.param)
+    copy_with_lessons(root)
+    return curator, root
 
 
-def test_the_lessons_tool_refuses_to_open_a_downloaded_copy_store_for_trimming(curator_in_copy, monkeypatch):
-    curator, _ = curator_in_copy
-    monkeypatch.setattr(curator.os, "execvp", lambda *a: pytest.fail("opened an editor"))
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", "assistant-repo"])
-    assert curator.main() == 2
+def test_your_assistant_lessons_are_saved_outside_assistants_code(curator_anywhere, tmp_path, monkeypatch, capsys):
+    curator, root = curator_anywhere
+    before = {p: p.read_text() for p in root.rglob("*.md")}
+    assert {root / rel for _, rel in SHIPPED_LESSONS} <= set(before)
+    for target, rel in SHIPPED_LESSONS:
+        monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", target, "--slug", f"keep-{target}",
+                                          "--trigger", "When X", "--rule", f"Do {target} Y."])
+        assert curator.main() == 0, target
+        saved = tmp_path / f".assistant/lessons/{target}.md"
+        assert f"wrote lesson: keep-{target} → {saved}" in capsys.readouterr().out
+        text = saved.read_text()
+        assert text.startswith(f"# Your {target} lessons\n\nKept outside Assistant's code, so updates keep them. "
+                               f"Read after the lessons that ship in {Path(rel).name}.\n\n## Lessons\n\n"), text
+        (lesson,) = curator.iter_lessons(text)
+        assert (lesson["slug"], lesson["trigger"], lesson["rule"]) == (f"keep-{target}", "When X", f"Do {target} Y.")
+    assert {p: p.read_text() for p in root.rglob("*.md")} == before
+    for target, rel in SHIPPED_LESSONS:
+        monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "list", "--target", target])
+        curator.main()
+        out = capsys.readouterr().out
+        # list names a file only when it holds a lesson, and the Strategist prompt ships none.
+        assert (f"[{target}] {root / rel}" in out) == bool(list(curator.iter_lessons((root / rel).read_text())))
+        assert f"[{target}] {tmp_path / f'.assistant/lessons/{target}.md'}" in out and f"keep-{target}" in out
+    listed_shipped = [t for t, rel in SHIPPED_LESSONS if list(curator.iter_lessons((root / rel).read_text()))]
+    assert listed_shipped == ["assistant", "assistant-repo"]
 
 
-def test_in_a_downloaded_copy_trimming_opens_the_saved_lessons(curator_in_copy, tmp_path, monkeypatch):
-    curator, _ = curator_in_copy
+def test_an_assistant_repo_lesson_is_never_staged_in_git(curator_in_checkout, tmp_path, monkeypatch):
+    curator, checkout = curator_in_checkout
+    ran = []
+    monkeypatch.setattr(curator.subprocess, "run",
+                        lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant-repo", "--slug", "mine",
+                                      "--rule", "Do Y."])
+    assert curator.main() == 0
+    assert ran == []
+    assert "mine" in (tmp_path / ".assistant/lessons/assistant-repo.md").read_text()
+
+
+def test_trimming_opens_your_lessons_file(curator_anywhere, tmp_path, monkeypatch):
+    curator, _ = curator_anywhere
     opened = []
     monkeypatch.setattr(curator.os, "execvp", lambda editor, argv: opened.append(argv))
     monkeypatch.setenv("EDITOR", "true")
-    for target in ("assistant", "strategist"):
+    for target, _ in SHIPPED_LESSONS:
         monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "trim", "--target", target])
         curator.main()
-    assert opened == [["true", str(tmp_path / ".assistant/saved-lessons/assistant.md")],
-                      ["true", str(tmp_path / ".assistant/saved-lessons/strategist.md")]]
+    assert opened == [["true", str(tmp_path / f".assistant/lessons/{target}.md")] for target, _ in SHIPPED_LESSONS]
 
 
-def test_the_lessons_tool_in_a_checkout_writes_as_before(au, tmp_path):
-    curator = load("curator_in_checkout", REPO / "bin/assistant-curator.py")
-    for target in ("assistant", "strategist", "assistant-repo"):
-        assert curator._downloaded_copy_refusal(target, curator.TARGETS[target]["path"]) is None
-        assert curator._store(target) == REPO / curator.TARGETS[target]["path"].relative_to(REPO)
-
-
-def copy_with_lessons(copy: Path) -> None:
-    for rel in ("prompts/observer-batch-prompt.md", "prompts/strategist-draft-prompt.md"):
-        (copy / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / rel, copy / rel)
-
-
-def test_in_a_downloaded_copy_observer_and_strategist_lessons_are_saved_outside_it(
-        curator_in_copy, tmp_path, monkeypatch, capsys):
-    curator, copy = curator_in_copy
-    copy_with_lessons(copy)
-    before = {p: p.read_text() for p in copy.rglob("*.md")}
-    for target in ("assistant", "strategist"):
-        monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", target, "--slug", f"keep-{target}",
-                                          "--trigger", "When X", "--rule", f"Do {target} Y."])
-        assert curator.main() == 0
-        saved = tmp_path / f".assistant/saved-lessons/{target}.md"
-        assert f"wrote lesson: keep-{target} → {saved}" in capsys.readouterr().out
-        (lesson,) = curator.iter_lessons(saved.read_text())
-        assert (lesson["slug"], lesson["trigger"], lesson["rule"]) == (f"keep-{target}", "When X", f"Do {target} Y.")
-    assert {p: p.read_text() for p in copy.rglob("*.md")} == before
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "list", "--target", "assistant"])
-    curator.main()
-    out = capsys.readouterr().out
-    assert f"[assistant] {copy / 'prompts/observer-batch-prompt.md'}" in out
-    assert f"[assistant] {tmp_path / '.assistant/saved-lessons/assistant.md'}" in out and "keep-assistant" in out
-
-
-def test_in_a_downloaded_copy_a_saved_lesson_cant_reuse_a_shipped_lessons_name(curator_in_copy, tmp_path, monkeypatch):
-    curator, copy = curator_in_copy
-    copy_with_lessons(copy)
-    shipped = next(curator.iter_lessons((copy / "prompts/observer-batch-prompt.md").read_text()))["slug"]
+def test_your_lesson_cant_reuse_a_shipped_lessons_name(curator_anywhere, tmp_path, monkeypatch):
+    curator, root = curator_anywhere
+    shipped = next(curator.iter_lessons((root / "prompts/observer-batch-prompt.md").read_text()))["slug"]
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant", "--slug", shipped,
                                       "--rule", "Do Y."])
     assert curator.main() == 2
-    assert not (tmp_path / ".assistant/saved-lessons/assistant.md").exists()
+    assert not (tmp_path / ".assistant/lessons/assistant.md").exists()
 
 
-def test_in_a_downloaded_copy_a_saved_lessons_name_cant_be_reused(curator_in_copy, tmp_path, monkeypatch):
-    curator, copy = curator_in_copy
-    copy_with_lessons(copy)
+def test_your_lessons_name_cant_be_reused(curator_anywhere, tmp_path, monkeypatch):
+    curator, root = curator_anywhere
     argv = ["assistant-curator.py", "write", "--target", "assistant", "--slug", "mine", "--rule", "Do Y."]
     monkeypatch.setattr(sys, "argv", argv)
     assert curator.main() == 0
     assert curator.main() == 2
-    assert [L["slug"] for L in curator.iter_lessons((tmp_path / ".assistant/saved-lessons/assistant.md").read_text())] == ["mine"]
+    assert [L["slug"] for L in curator.iter_lessons((tmp_path / ".assistant/lessons/assistant.md").read_text())] == ["mine"]
 
 
-def test_the_audit_finds_a_misfiled_saved_lesson(curator_in_copy, tmp_path):
-    curator, copy = curator_in_copy
-    copy_with_lessons(copy)
-    saved = tmp_path / ".assistant/saved-lessons/assistant.md"
+def test_the_audit_finds_a_misfiled_lesson_of_yours(curator_anywhere, tmp_path):
+    curator, root = curator_anywhere
+    saved = tmp_path / ".assistant/lessons/assistant.md"
     saved.parent.mkdir(parents=True)
     saved.write_text("## Lessons\n\n<!-- lesson: squirrel-thing, scope: squirrel, added: 2026-01-01 -->\nDo Z.\n")
     assert [(m["slug"], m["current_target"], m["suggested_target"]) for m in curator.find_misrouted()] == [
         ("squirrel-thing", "assistant", "ffp")]
 
 
-def test_in_a_downloaded_copy_a_saved_lesson_can_be_removed_but_a_shipped_one_cant(curator_in_copy, tmp_path, monkeypatch):
-    curator, copy = curator_in_copy
-    copy_with_lessons(copy)
-    prompt = copy / "prompts/observer-batch-prompt.md"
-    shipped = next(curator.iter_lessons(prompt.read_text()))["slug"]
+def test_your_lesson_can_be_removed_but_a_shipped_one_cant(curator_anywhere, tmp_path, monkeypatch, capsys):
+    curator, root = curator_anywhere
+    # The checkout's tool sits in the checkout; the copy's fixture runs the checkout's tool on the copy's
+    # files, which sit outside its folder, so the message names them in full.
+    named = (lambda rel: rel) if curator.ASSISTANT_REPO == root else (lambda rel: root / rel)
+    shipped = {rel: (root / rel).read_text() for _, rel in SHIPPED_LESSONS}
+    refused = []
+    for target, rel in SHIPPED_LESSONS:
+        # The Strategist prompt ships no lesson, so there's none of its own to refuse.
+        for lesson in list(curator.iter_lessons(shipped[rel]))[:1]:
+            slug = lesson["slug"]
+            for scoped in (["--target", target], []):
+                monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", slug, *scoped])
+                assert curator.main() == 2, (target, scoped)
+                assert capsys.readouterr().err == (
+                    f"ERROR: lesson {slug!r} ships with Assistant, so the lessons tool can't remove it. "
+                    f"Change it through a pull request to {named(rel)}.\n")
+            refused.append(target)
+    assert refused == ["assistant", "assistant-repo"]
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "write", "--target", "assistant", "--slug", "mine",
                                       "--rule", "Do Y."])
     assert curator.main() == 0
-    before = prompt.read_text()
-    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", shipped])
-    assert curator.main() == 2 and prompt.read_text() == before
+    mine = tmp_path / ".assistant/lessons/assistant.md"
     monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", "mine"])
     assert curator.main() == 0
-    assert list(curator.iter_lessons((tmp_path / ".assistant/saved-lessons/assistant.md").read_text())) == []
+    assert "removed lesson: mine (from assistant)" in capsys.readouterr().out
+    assert list(curator.iter_lessons(mine.read_text())) == []
+    # A lesson of yours whose name a later version also ships: rm removes yours and leaves the shipped one.
+    both = next(curator.iter_lessons(shipped["prompts/observer-batch-prompt.md"]))["slug"]
+    mine.write_text(mine.read_text() + f"\n<!-- lesson: {both}, scope: general, added: 2026-01-01 -->\nMine.\n")
+    monkeypatch.setattr(sys, "argv", ["assistant-curator.py", "rm", both, "--target", "assistant"])
+    assert curator.main() == 0
+    assert list(curator.iter_lessons(mine.read_text())) == []
+    assert {rel: (root / rel).read_text() for _, rel in SHIPPED_LESSONS} == shipped
 
 
 def test_the_slack_session_finds_the_lessons_tool_next_to_itself():
@@ -1374,12 +1398,16 @@ def test_saved_lessons_join_the_end_of_the_prompts_lessons(tmp_path, monkeypatch
     from assistant import local_lessons
     monkeypatch.setenv("HOME", str(tmp_path))
     prompt = "# P\n\n## Lessons\n\n<!-- lesson: a, scope: general, added: 2026-01-01 -->\nA.\n\n## After\n\nZ\n"
+    assert local_lessons.path("assistant") == tmp_path / ".assistant/lessons/assistant.md"
+    assert local_lessons.blocks("assistant") == ""
     assert local_lessons.added_to(prompt, "assistant") == prompt
-    saved = tmp_path / ".assistant/saved-lessons/assistant.md"
+    saved = tmp_path / ".assistant/lessons/assistant.md"
     saved.parent.mkdir(parents=True)
     saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n")
+    assert local_lessons.blocks("assistant") == ""
     assert local_lessons.added_to(prompt, "assistant") == prompt
-    saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n\n<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n")
+    saved.write_text("# Saved\n\n## Lessons\n\nBlurb.\n\n<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n\n")
+    assert local_lessons.blocks("assistant") == "<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n"
     assert local_lessons.added_to(prompt, "assistant") == (
         "# P\n\n## Lessons\n\n<!-- lesson: a, scope: general, added: 2026-01-01 -->\nA.\n\n"
         "<!-- lesson: b, scope: general, added: 2026-01-02 -->\nB.\n\n## After\n\nZ\n")
@@ -1420,6 +1448,7 @@ def test_a_lesson_saved_in_a_downloaded_copy_reaches_the_observer_after_two_upda
                             "--rule", "Say Y."], env=env, capture_output=True, text=True)
     assert write.returncode == 0, write.stderr
     assert "kept-lesson" not in (current / "prompts/observer-batch-prompt.md").read_text()
+    assert "<!-- lesson: kept-lesson, " in (tmp_path / ".assistant/lessons/assistant.md").read_text()
     newer = {**shipped, "prompts/observer-batch-prompt.md": shipped["prompts/observer-batch-prompt.md"] + "\nUpstream rule.\n"}
     assert au.maybe_update(now=5000, opener=GitHub(NEW, {NEW: archive(NEW, shipped)}))["changed"]
     result = au.maybe_update(now=9000, opener=GitHub(NEWER, {NEWER: archive(NEWER, newer)}))
@@ -1437,7 +1466,7 @@ def test_a_lesson_saved_in_a_downloaded_copy_reaches_the_observer_after_two_upda
 
 def test_a_saved_strategist_lesson_reaches_the_strategist(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    saved = tmp_path / ".assistant/saved-lessons/strategist.md"
+    saved = tmp_path / ".assistant/lessons/strategist.md"
     saved.parent.mkdir(parents=True)
     saved.write_text("## Lessons\n\n<!-- lesson: draft-well, scope: general, added: 2026-01-02 -->\nDraft well.\n")
     strategist = load("strategist_lessons_mod", REPO / "bin/strategist.py")

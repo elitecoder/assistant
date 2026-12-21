@@ -897,18 +897,64 @@ def test_the_installer_restarts_running_services_when_the_folder_behind_current_
     assert f"kickstart -k gui/{os.getuid()}/{server}" in log.read_text()
 
 
-def test_the_installer_keeps_lessons_saved_from_a_downloaded_copy(tmp_path, monkeypatch):
+def text_or_none(path: Path) -> str | None:
+    """`path`'s text, or None when the file isn't there, so a missing file fails an assertion, not a read."""
+    return path.read_text() if path.exists() else None
+
+
+def test_the_installer_keeps_your_lessons_and_removes_only_the_old_lesson_store(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".assistant").mkdir(parents=True)
     env = installer_env(home)
     monkeypatch.setenv("HOME", str(home))
-    saved = [local_lessons.path(target) for target in ("assistant", "strategist")]
-    for path in saved:
+    kept = "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
+    yours = [local_lessons.path(target) for target in ("assistant", "strategist", "assistant-repo")]
+    assert {path.parent for path in yours} == {home / ".assistant/lessons"}
+    for path in yours:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n")
+        path.write_text(kept)
+    old = home / ".assistant/lessons"
+    for name in ("active", "stale", "archive"):
+        (old / name).mkdir()
+        (old / name / "x.json").write_text("{}")
+    (old / "index.md").write_text("# old index\n")
+    (home / ".claude/lessons").mkdir(parents=True)
+    proc = run_installer(env)
+    assert {path: text_or_none(path) for path in yours} == {path: kept for path in yours}
+    assert sorted(p.name for p in old.iterdir()) == ["assistant-repo.md", "assistant.md", "strategist.md"]
+    assert not (home / ".claude/lessons").exists()
+    for name in ("active", "stale", "archive", "index.md"):
+        assert (f"REMOVE legacy {old / name} (old JSON lesson store; your lessons in ~/.assistant/lessons/*.md "
+                "stay)") in proc.stdout
+
+
+def test_the_installer_moves_lessons_from_the_old_saved_lessons_folder(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".assistant").mkdir(parents=True)
+    env = installer_env(home)
+    monkeypatch.setenv("HOME", str(home))
+    old = home / ".assistant/saved-lessons"
+    old.mkdir()
+    (old / "assistant.md").write_text("## Lessons\n\n<!-- lesson: moved, scope: general, added: 2026-01-01 -->\nM.\n")
+    (old / "strategist.md").write_text("## Lessons\n\n<!-- lesson: old, scope: general, added: 2026-01-01 -->\nO.\n")
+    new_strategist = local_lessons.path("strategist")
+    new_strategist.parent.mkdir(parents=True)
+    new_strategist.write_text("## Lessons\n\n<!-- lesson: new, scope: general, added: 2026-01-02 -->\nN.\n")
+    proc = run_installer(env)
+    moved, kept_old = "<!-- lesson: moved, scope: general, added: 2026-01-01 -->\nM.\n", "<!-- lesson: old, scope: general, added: 2026-01-01 -->\nO.\n"
+    # Both strategist files exist, so the installer keeps both and says so rather than merge them.
+    assert {path: text_or_none(path) for path in (local_lessons.path("assistant"), old / "assistant.md",
+                                                  old / "strategist.md", new_strategist)} == {
+        local_lessons.path("assistant"): "## Lessons\n\n" + moved,
+        old / "assistant.md": None,
+        old / "strategist.md": "## Lessons\n\n" + kept_old,
+        new_strategist: "## Lessons\n\n<!-- lesson: new, scope: general, added: 2026-01-02 -->\nN.\n"}
+    assert (f"KEEP {old / 'strategist.md'}: {new_strategist} already exists, so copy any lesson you still want "
+            f"into it, then delete {old / 'strategist.md'}") in proc.stdout
+    (old / "strategist.md").unlink()
     run_installer(env)
-    for path in saved:
-        assert path.read_text() == "## Lessons\n\n<!-- lesson: kept, scope: general, added: 2026-01-01 -->\nKept.\n"
+    assert not old.exists()
+    assert sorted(p.name for p in new_strategist.parent.iterdir()) == ["assistant.md", "strategist.md"]
 
 
 def test_the_installer_waits_for_a_service_to_stop_before_starting_it_again(tmp_path):
